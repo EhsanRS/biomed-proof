@@ -157,11 +157,16 @@ LOCAL_MODELS = [
     "gemma4:26b",
 ]
 
+MODE_DEEP = "Deep review (Sign in with HF — recommended)"
+MODE_PRIVATE = "Private on-Space (no sign-in, quick GPU)"
+MODE_QUICK = "Quick checks only (no AI)"
+MODE_LOCAL = "Custom / local lab server"
+
 BACKEND_CHOICES = [
-    "Private on-Space (recommended)",
-    "Deep review (Sign in with HF)",
-    "Quick checks only (no AI)",
-    "Custom / local lab server",
+    MODE_DEEP,
+    MODE_PRIVATE,
+    MODE_QUICK,
+    MODE_LOCAL,
 ]
 
 CUSTOM_CSS = """
@@ -804,17 +809,18 @@ def _render_metrics_html(report: AuditReport) -> str:
 
 
 def _backend_note_html(backend_choice: str) -> str:
-    if backend_choice == BACKEND_CHOICES[0]:
+    if backend_choice == MODE_DEEP:
         return (
-            '<div class="bp-note">Runs an open-source model directly inside this Space. '
-            "Your unpublished work is never sent to Claude, ChatGPT, Gemini, or any external AI API.</div>"
+            '<div class="bp-note"><strong>Standard review:</strong> runs a frontier open-weight multimodal model '
+            "through your Hugging Face account (no Claude/ChatGPT/Gemini APIs). Click <strong>Sign in with Hugging Face</strong> above; "
+            "use <strong>Private on-Space</strong> or local mode for strictly embargoed work.</div>"
         )
-    if backend_choice == BACKEND_CHOICES[1]:
+    if backend_choice == MODE_PRIVATE:
         return (
-            '<div class="bp-note">Uses a larger open-weight model routed through your Hugging Face account. '
-            "Best for non-embargoed drafts; use <strong>Private on-Space (recommended)</strong> or local mode for confidential work.</div>"
+            '<div class="bp-note">Runs an open-source model directly inside this Space with no sign-in required. '
+            "Faster and strictly on-Space (90s GPU cap), best for confidential quick checks.</div>"
         )
-    if backend_choice == BACKEND_CHOICES[2]:
+    if backend_choice == MODE_QUICK:
         return (
             '<div class="bp-note">Instant rule-based checks (line numbers, figure crops, reagents, consistency, '
             "tables, author queries) plus optional PubMed/CrossRef lookup. Runs no AI model at all.</div>"
@@ -826,7 +832,15 @@ def _backend_note_html(backend_choice: str) -> str:
 
 
 def _update_model_choices(backend_choice: str):
-    if backend_choice == BACKEND_CHOICES[0]:
+    if backend_choice == MODE_DEEP:
+        return (
+            gr.update(choices=HF_INFERENCE_MODELS, value=HF_INFERENCE_MODELS[0], visible=True),
+            gr.update(visible=True, value="thinkingmachines/Inkling-2-Small"),
+            gr.update(visible=False),
+            gr.update(visible=False),
+            _backend_note_html(backend_choice),
+        )
+    if backend_choice == MODE_PRIVATE:
         return (
             gr.update(choices=ZEROGPU_MODELS, value=ZEROGPU_MODELS[0], visible=True),
             gr.update(visible=False),
@@ -834,15 +848,7 @@ def _update_model_choices(backend_choice: str):
             gr.update(visible=False),
             _backend_note_html(backend_choice),
         )
-    if backend_choice == BACKEND_CHOICES[1]:
-        return (
-            gr.update(choices=HF_INFERENCE_MODELS, value=HF_INFERENCE_MODELS[0], visible=True),
-            gr.update(visible=True, value="zai-org/GLM-5.3-Flash"),
-            gr.update(visible=False),
-            gr.update(visible=False),
-            _backend_note_html(backend_choice),
-        )
-    if backend_choice == BACKEND_CHOICES[2]:
+    if backend_choice == MODE_QUICK:
         return (
             gr.update(visible=False),
             gr.update(visible=False),
@@ -897,13 +903,13 @@ def _run_audit_core(
     model_id = (custom_model_override or "").strip() or selected_model
     vision_id = (vision_model_override or "").strip() or None
 
-    if backend_choice == BACKEND_CHOICES[0]:
+    if backend_choice == MODE_PRIVATE:
         cfg = ModelConfig(backend="zerogpu", model_id=model_id, supports_vision=True)
         report = ZeroGPUSpaceRunner(cfg).run(bundle, verify_refs, progress_cb=progress)
-    elif backend_choice == BACKEND_CHOICES[1]:
+    elif backend_choice == MODE_DEEP:
         token = (oauth_token.token if oauth_token else None) or os.environ.get("HF_TOKEN")
         if not token:
-            raise gr.Error("Sign in with Hugging Face (or set HF_TOKEN) to use HF Inference Providers.")
+            raise gr.Error("Sign in with Hugging Face (or set HF_TOKEN) to run Deep review, or switch to Private on-Space.")
         is_text_only = model_id.rstrip("/").lower().endswith("glm-5.3")
         cfg = ModelConfig(
             backend="hf-inference",
@@ -912,14 +918,14 @@ def _run_audit_core(
             api_key=token,
             supports_vision=not is_text_only,
         )
-        progress(0.28, desc=f"Running HF Inference Providers ({model_id})...")
+        progress(0.28, desc=f"Running Deep review ({model_id})...")
         report = run_full_audit(
             bundle,
             model_config=cfg,
             verify_citations_online=verify_refs,
             progress_cb=lambda msg: progress(0.6, desc=msg),
         )
-    elif backend_choice == BACKEND_CHOICES[2]:
+    elif backend_choice == MODE_QUICK:
         cfg = ModelConfig(backend="none", model_id="deterministic-only")
         progress(0.45, desc="Running deterministic & PubMed/CrossRef checks...")
         report = run_full_audit(
@@ -1204,20 +1210,20 @@ def build_app() -> gr.Blocks:
 
                 with gr.Accordion("Advanced settings", open=False, elem_classes=["bp-advanced"]):
                     model_dropdown = gr.Dropdown(
-                        choices=ZEROGPU_MODELS,
-                        value=ZEROGPU_MODELS[0],
+                        choices=HF_INFERENCE_MODELS,
+                        value=HF_INFERENCE_MODELS[0],
                         label="Model preset",
                         info="Pick an open-source preset or type any model ID.",
                         allow_custom_value=True,
                     )
                     custom_model = gr.Textbox(
                         label="Custom model ID override",
-                        placeholder="e.g. Qwen/Qwen3.5-27B",
+                        placeholder="e.g. thinkingmachines/Inkling-2-Small",
                     )
                     vision_model = gr.Textbox(
                         label="Paired vision model (for text-only models)",
-                        value="zai-org/GLM-5.3-Flash",
-                        visible=False,
+                        value="thinkingmachines/Inkling-2-Small",
+                        visible=True,
                     )
                     custom_url = gr.Textbox(
                         label="Local / OpenAI-compatible server URL",

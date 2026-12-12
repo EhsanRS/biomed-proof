@@ -60,7 +60,7 @@ def cmd_prepare(
     input_file: Path = typer.Argument(..., exists=True, help="Input .pdf or .docx manuscript/proof/grant."),
     out_dir: Path = typer.Option(Path("./audit_bundle"), "--out", "-o", help="Output directory for prepared bundle."),
     mode: DocumentMode = typer.Option(DocumentMode.MANUSCRIPT, "--mode", "-m", help="manuscript | proof | grant"),
-    dpi: int = typer.Option(250, "--dpi", help="DPI for high-resolution figure rendering & tiling."),
+    dpi: int = typer.Option(300, "--dpi", help="DPI for high-resolution figure rendering & tiling."),
     stamp_pdf: bool = typer.Option(True, "--stamp-pdf/--no-stamp-pdf", help="Generate line_numbered.pdf reference."),
 ) -> None:
     """Parse PDF/DOCX, detect two-column layout & line numbers, crop high-res figure tiles, and run deterministic checks."""
@@ -86,7 +86,7 @@ def cmd_prepare(
 @app.command("verify-refs")
 def cmd_verify_refs(
     bundle_dir: Path = typer.Argument(..., exists=True, help="Prepared audit_bundle directory."),
-    max_refs: int = typer.Option(80, "--max-refs", help="Maximum references to verify via CrossRef & PubMed."),
+    max_refs: int = typer.Option(140, "--max-refs", help="Maximum references to verify via CrossRef & PubMed."),
 ) -> None:
     """Verify parsed bibliography entries (metadata-only) against CrossRef and PubMed."""
     bundle = DocumentBundle.model_validate_json((bundle_dir / "bundle.json").read_text(encoding="utf-8"))
@@ -187,13 +187,13 @@ def cmd_audit(
     mode: DocumentMode = typer.Option(DocumentMode.MANUSCRIPT, "--mode", "-m", help="manuscript | proof | grant"),
     preset: Optional[str] = typer.Option(None, "--preset", "-p", help="Named preset (see `biomed-proof list-presets`)."),
     backend: str = typer.Option("hf-inference", "--backend", "-b", help="hf-inference | zerogpu | ollama | vllm | openai-compat | none"),
-    model: str = typer.Option("zai-org/GLM-5.3-Flash", "--model", help="Any substitutable model ID."),
+    model: str = typer.Option("thinkingmachines/Inkling-2-Small", "--model", help="Any substitutable model ID."),
     vision_model: Optional[str] = typer.Option(None, "--vision-model", help="Optional separate VLM for figures if primary model is text-only."),
     base_url: Optional[str] = typer.Option(None, "--base-url", help="Custom OpenAI-compatible base URL."),
     api_key: Optional[str] = typer.Option(None, "--api-key", help="API key or HF token (falls back to HF_TOKEN / OPENAI_API_KEY)."),
     provider: Optional[str] = typer.Option(None, "--provider", help="Optional HF Inference Provider suffix (e.g. fastest, cheapest)."),
     verify_refs: bool = typer.Option(False, "--verify-refs/--no-verify-refs", help="Toggle online PubMed & CrossRef metadata verification."),
-    dpi: int = typer.Option(250, "--dpi", help="DPI for figure cropping."),
+    dpi: int = typer.Option(300, "--dpi", help="DPI for figure cropping."),
     export_pdf: bool = typer.Option(True, "--export-pdf/--no-export-pdf", help="Export annotated .pdf with native highlights and margin comments."),
     export_docx: bool = typer.Option(True, "--export-docx/--no-export-docx", help="Export annotated .docx with native Word comments."),
     export_csv_flag: bool = typer.Option(True, "--export-csv/--no-export-csv", help="Export CSV report."),

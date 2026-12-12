@@ -233,7 +233,7 @@ class ModelConfig(BaseModel):
         "openai-compat",
         "none",
     ] = "hf-inference"
-    model_id: str = "zai-org/GLM-5.3-Flash"
+    model_id: str = "thinkingmachines/Inkling-2-Small"
     vision_model_id: str | None = Field(
         default=None,
         description="Optional separate multimodal model ID when primary model_id is text-only (e.g. zai-org/GLM-5.3).",

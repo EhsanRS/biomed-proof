@@ -42,7 +42,7 @@ List built-in open-source presets:
 biomed-proof list-presets
 ```
 
-Run via **Hugging Face Inference Providers** (e.g., `zai-org/GLM-5.3-Flash`, `Qwen/Qwen3.5-397B-A17B`, or *any* HF model):
+Run via **Hugging Face Inference Providers** (default: `thinkingmachines/Inkling-2-Small`; also `zai-org/GLM-5.3-Flash`, `Qwen/Qwen3.5-397B-A17B`, or *any* HF model):
 ```bash
 export HF_TOKEN=hf_...
 biomed-proof audit paper.pdf --preset hf:glm-5.3-flash --verify-refs --out ./audit_out
@@ -76,5 +76,5 @@ biomed-proof audit paper.pdf --backend none --verify-refs
 ## 3. Deploying on Hugging Face Spaces
 
 Push this repository to a Hugging Face Space (configured with `space/README.md` YAML metadata):
-- Both **ZeroGPU (On-Space `Qwen/Qwen3.5-27B` / `google/gemma-4-31b-it`)** and **HF Inference Providers (`gr.LoginButton` OAuth → `zai-org/GLM-5.3-Flash` / `Qwen/Qwen3.5-397B-A17B` / any model)** are selectable directly in the UI.
+- Both **HF Inference Providers (`gr.LoginButton` OAuth → `thinkingmachines/Inkling-2-Small` default / `zai-org/GLM-5.3-Flash` / `Qwen/Qwen3.5-397B-A17B` / any model)** and **ZeroGPU (On-Space `Qwen/Qwen3-VL-8B-Instruct` / `Qwen/Qwen3.5-9B` / `google/gemma-4-26b-a4b-it`)** are selectable directly in the UI.
 - Includes `space/Dockerfile` with LibreOffice + Poppler so `.docx` manuscripts render with exact visual line numbers.
