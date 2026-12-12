@@ -550,6 +550,52 @@ body, .gradio-container {
   min-width: 720px !important;
 }
 
+/* Prominent post-review export bar directly below the metrics strip */
+.bp-export-bar {
+  margin: 0 0 14px 0 !important;
+  padding: 10px 14px !important;
+  border: 1px solid var(--rule-strong) !important;
+  border-radius: 6px !important;
+  background: var(--paper) !important;
+  box-shadow: none !important;
+}
+.bp-export-bar-kicker {
+  margin: 0 0 8px 0;
+  font-family: 'IBM Plex Mono', ui-monospace, monospace;
+  font-size: 0.68rem;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-soft);
+}
+.bp-export-bar-row {
+  display: flex !important;
+  flex-wrap: wrap !important;
+  gap: 8px !important;
+  align-items: center !important;
+}
+.bp-export-bar-row > * {
+  flex: 0 1 auto !important;
+  min-width: 0 !important;
+  width: auto !important;
+}
+.bp-dl-btn, .bp-dl-btn button, a.bp-dl-btn {
+  font-size: 0.78rem !important;
+  font-weight: 500 !important;
+  padding: 7px 12px !important;
+  border-radius: 5px !important;
+  box-shadow: none !important;
+  white-space: nowrap !important;
+}
+.bp-dl-btn.is-primary, .bp-dl-btn.is-primary button, a.bp-dl-btn.is-primary {
+  background: var(--ink) !important;
+  color: #ffffff !important;
+  border: 1px solid var(--ink) !important;
+}
+.bp-dl-btn.is-primary:hover, .bp-dl-btn.is-primary button:hover {
+  background: #27272a !important;
+}
+
 /* Export cards wrap two-up instead of squeezing file names down to "a… .md" */
 .bp-exports {
   gap: 12px !important;
@@ -1080,25 +1126,38 @@ def _run_audit_core(
     ]
 
     metrics_html = _render_metrics_html(report)
+    ann_pdf_str = str(ann_pdf_path) if ann_pdf_path else None
+    docx_str = str(docx_path)
+    line_pdf_str = bundle.line_numbered_pdf_path
+    md_str = str(md_path)
+    csv_str = str(csv_path)
+    json_str = str(json_path)
+
     progress(1.0, desc="Complete")
     return (
         gr.update(visible=False),
         gr.update(value=metrics_html, visible=True),
+        gr.update(visible=True),
+        gr.update(value=ann_pdf_str, visible=bool(ann_pdf_str)),
+        gr.update(value=docx_str, visible=True),
+        gr.update(value=line_pdf_str, visible=bool(line_pdf_str)),
+        gr.update(value=md_str, visible=True),
+        gr.update(value=csv_str, visible=True),
         gr.update(visible=False),
         md_text,
         table_rows,
         table_rows,
         tile_gallery,
-        str(ann_pdf_path) if ann_pdf_path else None,
-        str(docx_path),
-        bundle.line_numbered_pdf_path,
-        str(md_path),
-        str(csv_path),
-        str(json_path),
+        ann_pdf_str,
+        docx_str,
+        line_pdf_str,
+        md_str,
+        csv_str,
+        json_str,
     )
 
 
-_N_RUN_OUTPUTS = 13  # status strip + metrics + intro + report + rows state + table + gallery + 6 downloads
+_N_RUN_OUTPUTS = 19  # status + metrics + export_bar + 5 quick download buttons + intro + report + rows state + table + gallery + 6 file cards
 
 
 def run_audit_ui(
@@ -1354,9 +1413,42 @@ def build_app() -> gr.Blocks:
 
             # Right Main Desk: Crisp white paper sheet
             with gr.Column(scale=9, elem_classes=["bp-sheet"]):
-                # Progress strip (while running) and metrics bar (after a run) sit above the tabs
+                # Progress strip (while running), metrics bar, and prominent export buttons sit above the tabs
                 status_panel = _flush_html("", visible=False)
                 metrics_panel = _flush_html("", visible=False)
+                with gr.Group(visible=False, elem_classes=["bp-export-bar"]) as export_bar:
+                    _flush_html('<p class="bp-export-bar-kicker">Download annotated files &amp; report</p>')
+                    with gr.Row(elem_classes=["bp-export-bar-row"]):
+                        btn_dl_ann_pdf = gr.DownloadButton(
+                            "↓ Annotated PDF (highlights & comments)",
+                            variant="primary",
+                            size="sm",
+                            elem_classes=["bp-dl-btn", "is-primary"],
+                        )
+                        btn_dl_docx = gr.DownloadButton(
+                            "↓ Annotated Word (.docx)",
+                            variant="secondary",
+                            size="sm",
+                            elem_classes=["bp-dl-btn"],
+                        )
+                        btn_dl_pdf = gr.DownloadButton(
+                            "↓ Line-numbered PDF",
+                            variant="secondary",
+                            size="sm",
+                            elem_classes=["bp-dl-btn"],
+                        )
+                        btn_dl_md = gr.DownloadButton(
+                            "↓ Markdown",
+                            variant="secondary",
+                            size="sm",
+                            elem_classes=["bp-dl-btn"],
+                        )
+                        btn_dl_csv = gr.DownloadButton(
+                            "↓ CSV",
+                            variant="secondary",
+                            size="sm",
+                            elem_classes=["bp-dl-btn"],
+                        )
                 with gr.Tabs():
                     with gr.Tab("Audit Report"):
                         empty_state = _flush_html(EMPTY_SHEET_HTML)
@@ -1466,6 +1558,12 @@ def build_app() -> gr.Blocks:
             outputs=[
                 status_panel,
                 metrics_panel,
+                export_bar,
+                btn_dl_ann_pdf,
+                btn_dl_docx,
+                btn_dl_pdf,
+                btn_dl_md,
+                btn_dl_csv,
                 empty_state,
                 report_md,
                 all_rows_state,
