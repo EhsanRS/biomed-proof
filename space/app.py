@@ -905,7 +905,7 @@ EMPTY_SHEET_HTML = """
   <p class="bp-empty-lead">In this app, we have two routes for AI review (plus instant rule-based <em>Quick checks</em> with no AI):</p>
   <ul class="bp-checklist">
     <li><strong>Private on-Space<br>(ZeroGPU)</strong><span><strong>Strictly on this Space, no sign-in.</strong> Runs an open-weight model directly on this app&rsquo;s GPU container. Your file is never sent to Claude, ChatGPT, Gemini, or any external AI API. Note: shared ZeroGPU slices are capped at 90s, so this mode is best for rapid confidential checks (unless we receive funding to provide dedicated GPUs).</span></li>
-    <li><strong>Deep review<br>(Sign in with HF)</strong><span><strong>Best accuracy &amp; figure depth (standard).</strong> Routes open-weight <code>thinkingmachines/Inkling-2-Small</code> through Hugging Face, pinned by default to <strong>Nebius</strong> (<code>:nebius</code>, EU-hosted, zero-data-retention / no-training API policy; Fireworks AI, DeepInfra, and Together are also selectable in Advanced settings). Hugging Face does not store or train on your requests. For strictly embargoed or sensitive manuscripts, use a local server or <em>Private on-Space</em>.</span></li>
+    <li><strong>Deep review<br>(Sign in with HF)</strong><span><strong>Best accuracy &amp; figure depth (standard).</strong> Routes open-weight <code>thinkingmachines/Inkling-2-Small</code> through Hugging Face. By default, this app uses <strong>Nebius</strong> (<code>:nebius</code>), which is a Dutch company that promises zero data retention (Fireworks AI, DeepInfra, and Together are also selectable in Advanced settings). Hugging Face does not store or train on your requests. For strictly embargoed or sensitive manuscripts, use a local server or <em>Private on-Space</em>.</span></li>
     <li><strong>PubMed &amp; CrossRef<br>(off by default)</strong><span><strong>Metadata only.</strong> When toggled on, only your reference list (titles, authors, DOIs) is queried &mdash; your unpublished manuscript text and figures are never sent.</span></li>
   </ul>
   <p class="bp-privacy-footnote">
@@ -967,7 +967,7 @@ def _backend_note_html(backend_choice: str) -> str:
     if backend_choice == MODE_DEEP:
         return (
             '<div class="bp-note"><strong>Standard review:</strong> runs open-weight <code>Inkling-2-Small</code> '
-            "via Hugging Face pinned to <strong>Nebius</strong> (EU, zero-data-retention API policy) under your free HF account. "
+            "via Hugging Face. By default, this app uses <strong>Nebius</strong>, a Dutch company that promises zero data retention. "
             "Click <strong>Sign in with Hugging Face</strong> above, or use <strong>Private on-Space</strong> for strictly embargoed work.</div>"
         )
     if backend_choice == MODE_PRIVATE:
