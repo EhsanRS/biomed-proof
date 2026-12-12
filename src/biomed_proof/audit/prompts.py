@@ -22,17 +22,16 @@ FINDING_SCHEMA_DESC = """Return JSON of the exact shape:
 {
   "findings": [
     {
-      "category": "Likely errors" | "Figures" | "Small text fixes" | "Consistency" | "References" | "Author queries",
-      "severity": "high" | "medium" | "low",
-      "line_start": 454,
-      "line_end": 454,
-      "figure_ref": "Fig. 1B" or null,
-      "exact_quote": "short verbatim snippet from document or figure",
-      "issue": "concise, specific explanation of what is wrong",
-      "suggested_fix": "concrete corrected wording or action"
+      "category": "Likely errors" | "Inaccurate" | "Figures" | "Small text fixes" | "Consistency" | "References" | "Author queries",
+      "line_start": 875,
+      "line_end": 876,
+      "figure_ref": "Fig. 3B″" or null,
+      "exact_quote": "cells type markers",
+      "issue": "\\"cells type markers\\" should be \\"cell type markers\\"."
     }
   ]
-}"""
+}
+Write each `issue` as one crisp, direct, plain-English sentence (e.g. `"cells type markers" should be "cell type markers".`). Do NOT include priority/severity labels."""
 
 
 def build_section_audit_prompt(
@@ -71,9 +70,10 @@ Document metadata:
 {mode_extra}
 
 Check carefully for:
-1. **Likely errors** (severity=high): biological/factual errors (e.g. calling protease inhibitors 'proteases'), missing words or reagents (e.g. '10 mM' with no chemical name), wrong reagent typos ('DBPS' vs 'DPBS'), garbled edits, missing punctuation breaking sentences, missing citations after 'as previously described', wrong software/kit names, wrong legal Act names. Pay extra attention to lines tagged `RED_COPYEDIT` (journal copyeditor changes that may have introduced wording or gene-symbol errors).
-2. **Small text fixes** (severity=low/medium): typos, grammar/agreement ('data was' vs 'data were', missing articles), awkward word order, instrument/software capitalization, US vs UK spelling drift.
-3. **Consistency** (severity=low/medium): cluster names, transgene notations, gene-program names, abbreviations, hyphenation, units.
+1. **Likely errors**: missing words or reagents (e.g. '10 mM' with no chemical name), wrong reagent typos ('DBPS' vs 'DPBS'), garbled edits, missing punctuation breaking sentences, missing citations after 'as previously described', wrong software/kit names, wrong legal Act names. Pay extra attention to lines tagged `RED_COPYEDIT` (journal copyeditor changes that may have introduced wording or gene-symbol errors).
+2. **Inaccurate**: biological, factual, or methodological inaccuracies (e.g. calling protease inhibitors 'proteases', contradictory mutant descriptions, citing the wrong paper for a claim or software tool, overstated causal language).
+3. **Small text fixes**: typos, grammar/agreement ('data was' vs 'data were', missing articles), awkward word order, instrument/software capitalization, US vs UK spelling drift.
+4. **Consistency**: cluster names, transgene notations, gene-program names, abbreviations, hyphenation, units.
 
 {FINDING_SCHEMA_DESC}
 

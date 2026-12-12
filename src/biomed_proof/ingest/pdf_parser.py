@@ -346,12 +346,44 @@ def _order_page_lines(
         (ordered_items, detected_column_count)
         where each item is (raw_line, column_id [0=full, 1=left, 2=right], zone_index).
     """
+    def _merge_same_baseline_fragments(col_lines: list[_RawLine]) -> list[_RawLine]:
+        """Merge micro-fragments (e.g. superscript 'gl22', italic words, or prime symbols) that sit
+        on the same visual baseline within a single column so they never split into duplicate line numbers.
+        """
+        if len(col_lines) <= 1:
+            return col_lines
+        srt = sorted(col_lines, key=lambda l: (round(l.y_mid, 1), l.x0))
+        merged: list[_RawLine] = [srt[0]]
+        for ln in srt[1:]:
+            prev = merged[-1]
+            # Same visual line if y_mid within 4.5pt and horizontally non-overlapping (or adjacent)
+            if abs(ln.y_mid - prev.y_mid) <= 4.5 and ln.x0 >= prev.x0 - 2.0:
+                gap = ln.x0 - prev.x1
+                sep = " " if (gap > 1.2 and not prev.text.endswith(" ") and not ln.text.startswith(" ")) else ""
+                combined_red = list(prev.red_spans or []) + list(ln.red_spans or [])
+                merged[-1] = _RawLine(
+                    page=prev.page,
+                    x0=min(prev.x0, ln.x0),
+                    y0=min(prev.y0, ln.y0),
+                    x1=max(prev.x1, ln.x1),
+                    y1=max(prev.y1, ln.y1),
+                    text=(prev.text + sep + ln.text).strip(),
+                    font_size=max(prev.font_size, ln.font_size),
+                    is_bold=prev.is_bold or ln.is_bold,
+                    page_width=prev.page_width,
+                    page_height=prev.page_height,
+                    red_spans=combined_red,
+                )
+            else:
+                merged.append(ln)
+        return merged
+
     if not body_lines:
         return [], 1
 
     gutter_x = _find_two_column_gutter(body_lines, page_width)
     if gutter_x is None:
-        sorted_lines = sorted(body_lines, key=lambda ln: (round(ln.y0, 1), round(ln.x0, 1)))
+        sorted_lines = _merge_same_baseline_fragments(body_lines)
         return [(ln, 0, 0) for ln in sorted_lines], 1
 
     # Classify each line as full-width (spans across gutter), left (col 1), or right (col 2)
@@ -388,8 +420,8 @@ def _order_page_lines(
         # Column lines strictly above this full-width band
         above = [(ln, col) for ln, col in col_lines if cursor_y <= ln.y_mid < band_y0]
         if above:
-            left = sorted([ln for ln, c in above if c == 1], key=lambda l: (round(l.y0, 1), l.x0))
-            right = sorted([ln for ln, c in above if c == 2], key=lambda l: (round(l.y0, 1), l.x0))
+            left = _merge_same_baseline_fragments([ln for ln, c in above if c == 1])
+            right = _merge_same_baseline_fragments([ln for ln, c in above if c == 2])
             for ln in left:
                 ordered.append((ln, 1, zone_idx))
             for ln in right:
@@ -397,7 +429,7 @@ def _order_page_lines(
             zone_idx += 1
 
         # Full-width band itself
-        for ln in sorted(band_lines, key=lambda l: (round(l.y0, 1), l.x0)):
+        for ln in _merge_same_baseline_fragments(band_lines):
             ordered.append((ln, 0, zone_idx))
         zone_idx += 1
         cursor_y = band_y1
@@ -405,8 +437,8 @@ def _order_page_lines(
     # Remaining column lines below the last full-width band
     below = [(ln, col) for ln, col in col_lines if ln.y_mid >= cursor_y]
     if below:
-        left = sorted([ln for ln, c in below if c == 1], key=lambda l: (round(l.y0, 1), l.x0))
-        right = sorted([ln for ln, c in below if c == 2], key=lambda l: (round(l.y0, 1), l.x0))
+        left = _merge_same_baseline_fragments([ln for ln, c in below if c == 1])
+        right = _merge_same_baseline_fragments([ln for ln, c in below if c == 2])
         for ln in left:
             ordered.append((ln, 1, zone_idx))
         for ln in right:
@@ -665,6 +697,10 @@ def parse_pdf(pdf_path: Path) -> tuple[
         page_margin_splits.append((m_nums, m_aqs, body))
 
     has_existing_line_numbers = pages_with_margin_nums >= max(1, int(page_count * 0.25))
+    first_numbered_page_idx = next(
+        (i for i, (m_nums, _aqs, _b) in enumerate(page_margin_splits) if len(m_nums) >= 2),
+        0,
+    )
 
     text_lines: list[TextLine] = []
     columns_per_page: dict[int, int] = {}
@@ -677,31 +713,44 @@ def parse_pdf(pdf_path: Path) -> tuple[
         ordered, col_count = _order_page_lines(body, pw)
         columns_per_page[p_idx + 1] = col_count
 
+        is_pre_article_cover = has_existing_line_numbers and p_idx < first_numbered_page_idx
         proof_nos = (
             _assign_proof_line_numbers(ordered, m_nums, pw)
-            if has_existing_line_numbers
+            if (has_existing_line_numbers and not is_pre_article_cover)
             else [None] * len(ordered)
         )
 
         page_created: list[TextLine] = []
-        for (raw_ln, col, zone_idx), p_no in zip(ordered, proof_nos):
+        for idx_on_page, ((raw_ln, col, zone_idx), p_no) in enumerate(zip(ordered, proof_nos), start=1):
             seq_line_no += 1
-            if has_existing_line_numbers:
+            if is_pre_article_cover:
+                # Use negative non-colliding synthetic line_no for unnumbered AQ cover pages
+                # so cover lines never collide with article margin lines L1..L65.
+                line_no = -((p_idx + 1) * 1000 + idx_on_page)
+                line_id = f"P{p_idx + 1}:C{idx_on_page}"
+            elif has_existing_line_numbers:
                 if p_no is not None:
                     line_no = p_no
                     last_proof_no = p_no
                 else:
                     last_proof_no += 1
                     line_no = last_proof_no
+                line_id = f"L{line_no}"
             else:
                 line_no = seq_line_no
+                line_id = f"L{line_no}"
 
             is_heading = raw_ln.is_bold or raw_ln.font_size >= median_size * 1.12
-            current_section = _classify_section(raw_ln.text, current_section, is_heading)
+            if is_pre_article_cover:
+                current_section = "Author Queries"
+            else:
+                if current_section == "Author Queries" and p_idx == first_numbered_page_idx:
+                    current_section = "Title & Front Matter"
+                current_section = _classify_section(raw_ln.text, current_section, is_heading)
             red_spans = raw_ln.red_spans or []
 
             tline = TextLine(
-                line_id=f"L{line_no}",
+                line_id=line_id,
                 line_no=line_no,
                 proof_line_no=p_no,
                 page=p_idx + 1,

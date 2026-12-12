@@ -49,4 +49,4 @@ Once installed, whenever the user asks to proofread or audit a biomedical `.pdf`
 1. Run `biomed-proof prepare "<FILE>" --out ./audit_bundle --mode manuscript|proof|grant`
 2. Optionally run `biomed-proof verify-refs ./audit_bundle` (metadata-only CrossRef & PubMed verification)
 3. Follow `SKILL.md` to inspect `numbered_text.txt`, `author_marks.json`, `preflight_index.json`, and all 250-DPI cropped figure tiles in `./audit_bundle/figures/`
-4. Save findings to `agent_findings.json` and run `biomed-proof verify-report ./audit_bundle agent_findings.json --export-docx --export-csv` to ground quotes/line numbers and export `audit_report.md`, `line_numbered.pdf`, `audit_report.csv`, and an annotated `.docx` with native Microsoft Word margin comments.
+4. Save findings to `agent_findings.json` and run `biomed-proof verify-report ./audit_bundle agent_findings.json --export-pdf --export-docx --export-csv` to ground quotes/line numbers and export `<name>_annotated.pdf` (native PDF highlights & comments for journal proofs), `<name>_annotated.docx` (native Word margin comments), `line_numbered.pdf`, `audit_report.md`, and `audit_report.csv`.

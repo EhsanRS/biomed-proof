@@ -72,31 +72,29 @@ Save your structured findings to `./audit_bundle/agent_findings.json` using the 
   "findings": [
     {
       "category": "Likely errors",
-      "severity": "high",
-      "line_start": 454,
-      "line_end": 454,
+      "line_start": 875,
+      "line_end": 876,
       "figure_ref": null,
-      "exact_quote": "metabolic support These properties",
-      "issue": "Missing full stop between sentences.",
-      "suggested_fix": "metabolic support. These properties"
+      "exact_quote": "cells type markers",
+      "issue": "\"cells type markers\" should be \"cell type markers\"."
     }
   ]
 }
 ```
 
-Valid categories: `"Likely errors"`, `"Figures"`, `"Small text fixes"`, `"Consistency"`, `"References"`, `"Author queries"`.
+Valid categories: `"Likely errors"`, `"Inaccurate"`, `"Figures"`, `"Small text fixes"`, `"Consistency"`, `"References"`, `"Author queries"`. Write each `issue` as one direct, plain-English line — no priority/severity labels.
 
 Then run the grounding gate & multi-format exporter:
 
 ```bash
-biomed-proof verify-report "./audit_bundle" "./audit_bundle/agent_findings.json" --export-docx --export-csv
+biomed-proof verify-report "./audit_bundle" "./audit_bundle/agent_findings.json" --export-pdf --export-docx --export-csv
 ```
 
 This programmatically verifies every quote and line number, removes duplicates and author-marked items, merges deterministic and PubMed/CrossRef findings, and generates:
-- `audit_report.md`
-- `audit_report.csv`
+- `<name>_annotated.pdf` (native PDF highlights and attached comments ready for Adobe Acrobat / journal proof return)
+- `<name>_annotated.docx` (findings injected as native Microsoft Word margin comments)
 - `line_numbered.pdf`
-- `<name>_annotated.docx` (with findings injected as native Microsoft Word margin comments!)
+- `audit_report.md` & `audit_report.csv`
 
 ### Step 7 — Present the Final Review Clearly
 Present the verified findings concisely grouped into **Likely errors**, **Figures**, **Small text fixes**, **Consistency**, **References**, and **Author queries**, explicitly noting:

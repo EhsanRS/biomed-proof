@@ -16,6 +16,7 @@ class DocumentMode(str, Enum):
 
 class FindingCategory(str, Enum):
     LIKELY_ERRORS = "Likely errors"
+    INACCURATE = "Inaccurate"
     FIGURES = "Figures"
     SMALL_TEXT_FIXES = "Small text fixes"
     CONSISTENCY = "Consistency"

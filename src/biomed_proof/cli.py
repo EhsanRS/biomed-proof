@@ -13,7 +13,12 @@ from rich.console import Console
 from rich.table import Table
 
 from biomed_proof.audit.orchestrator import MODEL_PRESETS, run_full_audit
-from biomed_proof.audit.reporter import export_annotated_docx, export_csv, export_markdown
+from biomed_proof.audit.reporter import (
+    export_annotated_docx,
+    export_annotated_pdf,
+    export_csv,
+    export_markdown,
+)
 from biomed_proof.checks.citations_api import verify_references_online
 from biomed_proof.checks.deterministic import run_deterministic_findings
 from biomed_proof.checks.verifier import verify_and_deduplicate_findings
@@ -113,6 +118,7 @@ def cmd_verify_report(
     findings_json: Path = typer.Argument(..., exists=True, help="JSON file of LLM/agent findings ({'findings': [...] } or [...])."),
     out_dir: Optional[Path] = typer.Option(None, "--out", "-o", help="Directory for rendered report & exports (defaults to bundle_dir)."),
     model_name: str = typer.Option("agent-skill", "--model-name", help="Model label to display in report header."),
+    export_pdf: bool = typer.Option(True, "--export-pdf/--no-export-pdf", help="Export annotated .pdf with native highlights and margin comments."),
     export_docx: bool = typer.Option(True, "--export-docx/--no-export-docx", help="Export annotated .docx with native Word margin comments."),
     export_csv_flag: bool = typer.Option(True, "--export-csv/--no-export-csv", help="Export findings CSV."),
 ) -> None:
@@ -164,6 +170,11 @@ def cmd_verify_report(
         csv_path = export_csv(report, out / "audit_report.csv")
         console.print(f"[green]CSV report:[/green] {csv_path}")
 
+    if export_pdf:
+        ann_pdf = export_annotated_pdf(bundle, report, out / f"{Path(bundle.source_path).stem}_annotated.pdf")
+        if ann_pdf:
+            console.print(f"[green]Annotated PDF (highlights & comments):[/green] {ann_pdf}")
+
     if export_docx:
         docx_path = export_annotated_docx(bundle, report, out / f"{Path(bundle.source_path).stem}_annotated.docx")
         console.print(f"[green]Annotated Word (.docx):[/green] {docx_path}")
@@ -183,6 +194,7 @@ def cmd_audit(
     provider: Optional[str] = typer.Option(None, "--provider", help="Optional HF Inference Provider suffix (e.g. fastest, cheapest)."),
     verify_refs: bool = typer.Option(False, "--verify-refs/--no-verify-refs", help="Toggle online PubMed & CrossRef metadata verification."),
     dpi: int = typer.Option(250, "--dpi", help="DPI for figure cropping."),
+    export_pdf: bool = typer.Option(True, "--export-pdf/--no-export-pdf", help="Export annotated .pdf with native highlights and margin comments."),
     export_docx: bool = typer.Option(True, "--export-docx/--no-export-docx", help="Export annotated .docx with native Word comments."),
     export_csv_flag: bool = typer.Option(True, "--export-csv/--no-export-csv", help="Export CSV report."),
 ) -> None:
@@ -230,6 +242,10 @@ def cmd_audit(
     if export_csv_flag:
         csv_path = export_csv(report, out_dir / "audit_report.csv")
         console.print(f"  CSV spreadsheet : [cyan]{csv_path}[/cyan]")
+    if export_pdf:
+        ann_pdf = export_annotated_pdf(bundle, report, out_dir / f"{input_file.stem}_annotated.pdf")
+        if ann_pdf:
+            console.print(f"  Annotated PDF   : [cyan]{ann_pdf}[/cyan]")
     if export_docx:
         docx_path = export_annotated_docx(bundle, report, out_dir / f"{input_file.stem}_annotated.docx")
         console.print(f"  Annotated DOCX  : [cyan]{docx_path}[/cyan]")

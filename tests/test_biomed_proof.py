@@ -19,7 +19,12 @@ from PIL import Image, ImageDraw
 from typer.testing import CliRunner
 
 from biomed_proof.audit.orchestrator import run_full_audit
-from biomed_proof.audit.reporter import export_annotated_docx, export_csv, export_markdown
+from biomed_proof.audit.reporter import (
+    export_annotated_docx,
+    export_annotated_pdf,
+    export_csv,
+    export_markdown,
+)
 from biomed_proof.checks.deterministic import run_deterministic_findings
 from biomed_proof.cli import app as cli_app
 from biomed_proof.ingest.pipeline import prepare_document
@@ -315,7 +320,8 @@ def test_orchestrator_grounding_and_native_word_comments_export(tmp_path: Path) 
     # Export Markdown, CSV, and Native Word Margin Comments (.docx)
     md_path = out_dir / "report.md"
     md = export_markdown(report, md_path)
-    assert "# Biomedical Audit Report" in md
+    assert "# proposal.docx" in md
+    assert "| HIGH |" not in md and "| LOW |" not in md
     assert md_path.exists()
 
     csv_path = export_csv(report, out_dir / "report.csv")
@@ -393,7 +399,20 @@ def test_cli_skill_installer_and_verify_report(tmp_path: Path) -> None:
     assert res_ver.exit_code == 0, res_ver.output
     assert (bdir / "audit_report.md").exists()
     assert (bdir / "audit_report.csv").exists()
+    assert (bdir / "cli_paper_annotated.pdf").exists()
     assert (bdir / "cli_paper_annotated.docx").exists()
+
+    # Verify native PDF highlight & comment annotations were written onto cli_paper_annotated.pdf
+    ann_doc = fitz.open(str(bdir / "cli_paper_annotated.pdf"))
+    pdf_annots = [
+        (a.type[1] if a.type else "", (a.info.get("content") or ""))
+        for page in ann_doc
+        for a in (page.annots() or [])
+    ]
+    ann_doc.close()
+    assert len(pdf_annots) >= 1
+    assert any(t == "Highlight" for t, _ in pdf_annots)
+    assert any("DBPS" in c for _, c in pdf_annots)
 
 
 def test_pubmed_crossref_verification_and_space_app_syntax() -> None:

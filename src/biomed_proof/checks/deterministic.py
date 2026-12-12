@@ -103,7 +103,7 @@ def _detect_spelling_preference(lines: list[TextLine]) -> tuple[str, list[dict[s
     uk_hits: list[tuple[int, str, str]] = []
     us_hits: list[tuple[int, str, str]] = []
     for ln in lines:
-        if ln.section == "References":
+        if ln.section in {"References", "Author Queries"} or ln.line_no < 0:
             continue
         low = ln.text.lower()
         for uk, us in UK_US_PAIRS:
@@ -147,7 +147,7 @@ def _extract_abbreviations(lines: list[TextLine]) -> dict[str, Any]:
     counts: Counter[str] = Counter()
 
     for ln in lines:
-        if ln.section in {"References", "Title & Front Matter"}:
+        if ln.section in {"References", "Title & Front Matter", "Author Queries"} or ln.line_no < 0:
             continue
         for m in def_pat.finditer(ln.text):
             abbr = m.group(2)
@@ -197,7 +197,7 @@ def _extract_consistency_conflicts(bundle: DocumentBundle) -> list[dict[str, Any
     """Detect inconsistent spellings, hyphenations, case variants, and unit styles."""
     conflicts: list[dict[str, Any]] = []
 
-    body_lines = [ln for ln in bundle.lines if ln.section != "References"]
+    body_lines = [ln for ln in bundle.lines if ln.section not in {"References", "Author Queries"} and ln.line_no >= 0]
 
     # 1. Predefined consistency groups
     for label, variants in CONSISTENCY_GROUPS:
@@ -213,7 +213,8 @@ def _extract_consistency_conflicts(bundle: DocumentBundle) -> list[dict[str, Any
     # 2. Case-variant detection for CamelCase/mixed-case biomedical tools & packages (e.g. Cell2location)
     word_variants: dict[str, dict[str, list[int]]] = defaultdict(lambda: defaultdict(list))
     for ln in body_lines:
-        for tok in re.findall(r"\b[A-Za-z][A-Za-z0-9\-]{3,28}\b", ln.text):
+        txt_no_urls = re.sub(r"https?://\S+", "", ln.text)
+        for tok in re.findall(r"\b[A-Za-z][A-Za-z0-9\-]{3,28}\b", txt_no_urls):
             if any(c.isupper() for c in tok[1:]) or tok.lower() in CANONICAL_TERMS:
                 word_variants[tok.lower()][tok].append(ln.line_no)
 
@@ -331,69 +332,118 @@ def run_deterministic_findings(bundle: DocumentBundle) -> list[Finding]:
         )
 
     for ln in bundle.lines:
+        if ln.section == "Author Queries" or ln.line_no < 0:
+            continue
         txt = ln.text
         is_ref = ln.section == "References"
 
         # 1. Common biomedical reagent / formatting typos (handles 1×DBPS, 1xDBPS, DBPS)
-        if re.search(r"(?:^|[^A-Za-z]|[0-9][x×])DBPS\b", txt):
+        m_dbps = re.search(r"((?:1[x×])?DBPS)\b", txt)
+        if m_dbps and not is_ref:
+            tok = m_dbps.group(1)
+            fixed = tok.replace("DBPS", "DPBS")
             _add(
                 FindingCategory.LIKELY_ERRORS,
                 Severity.HIGH,
-                "Possible buffer typo: 'DBPS' instead of 'DPBS' (Dulbecco's PBS).",
-                "Change 'DBPS' to 'DPBS'.",
+                f'"{tok}" should be "{fixed}".',
+                "",
                 line_start=ln.line_no,
                 page=ln.page,
-                exact_quote="DBPS",
+                exact_quote=tok,
             )
 
         # Bare molarity before slash/comma with missing chemical name, e.g. "1×HBSS/10 mM/0.25% BSA"
         m_molar = re.search(r"(\d+(?:\.\d+)?\s*[mnµu]M\s*/)", txt)
         if m_molar and not is_ref:
+            q = m_molar.group(1).strip()
             _add(
                 FindingCategory.LIKELY_ERRORS,
                 Severity.HIGH,
-                f"Concentration '{m_molar.group(1).strip()}' appears to be missing a reagent/buffer name (e.g., HEPES).",
-                "Specify the reagent name after the concentration.",
+                f'"{q}" is missing a reagent name after the concentration (e.g. HEPES).',
+                "",
                 line_start=ln.line_no,
                 page=ln.page,
-                exact_quote=m_molar.group(1).strip(),
+                exact_quote=q,
             )
 
         # Stray degree sign on non-temperature count (e.g., "top 30° of")
         m_deg = re.search(r"\b(top\s+\d+°|\d+°\s+of\b)", txt, re.I)
         if m_deg and not is_ref:
+            q = m_deg.group(1)
             _add(
                 FindingCategory.LIKELY_ERRORS,
                 Severity.HIGH,
-                f"Stray degree symbol in '{m_deg.group(1)}' (likely missing a noun such as 'genes' or 'features').",
-                "Remove the stray degree sign and supply the intended noun.",
+                f'"{q}" has a stray degree sign (missing a noun such as "genes").',
+                "",
                 line_start=ln.line_no,
                 page=ln.page,
-                exact_quote=m_deg.group(1),
+                exact_quote=q,
             )
 
-        # Leftover template token "undefined"
+        # Leftover template token "undefined" or placeholder "XXXXX" / "TBD" / "TODO"
         if re.search(r"\bundefined\b", txt) and not is_ref:
             _add(
                 FindingCategory.LIKELY_ERRORS,
                 Severity.HIGH,
-                "Leftover template artifact 'undefined' appears in the text.",
-                "Remove or replace 'undefined' with the intended attribution/value.",
+                'Contains leftover "undefined" template text.',
+                "",
                 line_start=ln.line_no,
                 page=ln.page,
                 exact_quote="undefined",
             )
+        m_ph = re.search(r"\b(X{4,}|TODO|TBD|FIXME)\b", txt)
+        if m_ph and not is_ref:
+            _add(
+                FindingCategory.LIKELY_ERRORS,
+                Severity.HIGH,
+                f'Placeholder "{m_ph.group(1)}" needs to be filled in before submission.',
+                "",
+                line_start=ln.line_no,
+                page=ln.page,
+                exact_quote=m_ph.group(1),
+            )
 
-        # "as previously described." with no citation
+        # ORCID initials format check (e.g. "K.Çil, 0009-..." or "K.Çil," at end of an ORCID line)
+        if re.search(r"\b000[09]-\d{4}-\d{4}-\d{3}[\dX]\b", txt) and not is_ref:
+            for m_orc in re.finditer(r"(?:^|;\s*)([A-ZÀ-ÖØ-Þ]\.[A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ]{1,12}),", txt):
+                bad_init = m_orc.group(1)
+                expected_init = f"{bad_init.split('.')[0]}.{bad_init.split('.')[1][0]}."
+                _add(
+                    FindingCategory.SMALL_TEXT_FIXES,
+                    Severity.LOW,
+                    f'"{bad_init}" in the ORCID list should be "{expected_init}".',
+                    "",
+                    line_start=ln.line_no,
+                    page=ln.page,
+                    exact_quote=bad_init,
+                )
+
+        # "as previously described." with no citation (checked both within line and across line wrap below)
         if re.search(r"as\s+previously\s+described\s*\.", txt, re.I) and not is_ref:
             _add(
                 FindingCategory.LIKELY_ERRORS,
                 Severity.HIGH,
-                "Statement 'as previously described.' has no accompanying citation.",
-                "Add the reference for the previously described protocol.",
+                '"as previously described." has no citation.',
+                "",
                 line_start=ln.line_no,
                 page=ln.page,
                 exact_quote="as previously described.",
+            )
+
+        # Missing full stop before capitalized sentence starter (e.g. "metabolic support These properties")
+        m_noperiod = re.search(
+            r"\b([a-z]{3,}\s+(?:These|This|However|Moreover|Furthermore|Together|Notably|Importantly))\b",
+            txt,
+        )
+        if m_noperiod and not is_ref and ln.section != "Title & Front Matter":
+            _add(
+                FindingCategory.LIKELY_ERRORS,
+                Severity.HIGH,
+                f'Possible missing full stop in "{m_noperiod.group(1)}".',
+                "",
+                line_start=ln.line_no,
+                page=ln.page,
+                exact_quote=m_noperiod.group(1),
             )
 
         # Non-chronological multi-year citation for same author (e.g., "Author et al., 2019, 2016")
@@ -402,27 +452,12 @@ def run_deterministic_findings(bundle: DocumentBundle) -> list[Finding]:
             _add(
                 FindingCategory.SMALL_TEXT_FIXES,
                 Severity.LOW,
-                f"Citation years appear out of chronological order: '{m_yr.group(0)}'.",
-                f"Reorder to '{m_yr.group(1)}{m_yr.group(3)}, {m_yr.group(2)}'.",
+                f'"{m_yr.group(0)}" should be "{m_yr.group(1)}{m_yr.group(3)}, {m_yr.group(2)}" (chronological order).',
+                "",
                 line_start=ln.line_no,
                 page=ln.page,
                 exact_quote=m_yr.group(0),
             )
-
-        # Duplicate identical author-year citation on the same line
-        if not is_ref:
-            cites = re.findall(r"[A-Z][A-Za-zÀ-ÖØ-öø-ÿ'\-]+\s+et\s+al\.,\s*(?:19|20)\d{2}", txt)
-            dup_cites = [c for c, cnt in Counter(cites).items() if cnt >= 2]
-            for dc in dup_cites:
-                _add(
-                    FindingCategory.SMALL_TEXT_FIXES,
-                    Severity.LOW,
-                    f"Duplicate citation '{dc}' appears twice in close proximity.",
-                    "Remove the redundant citation.",
-                    line_start=ln.line_no,
-                    page=ln.page,
-                    exact_quote=dc,
-                )
 
         # Canonical software/reagent capitalization check (ignore URLs like https://github.com/...)
         if not is_ref:
@@ -433,8 +468,8 @@ def run_deterministic_findings(bundle: DocumentBundle) -> list[Finding]:
                     _add(
                         FindingCategory.CONSISTENCY,
                         Severity.LOW,
-                        f"Non-standard capitalization/symbol '{m_c.group(1)}'.",
-                        f"Use standard form '{canonical}'.",
+                        f'"{m_c.group(1)}" should be "{canonical}".',
+                        "",
                         line_start=ln.line_no,
                         page=ln.page,
                         exact_quote=m_c.group(1),
@@ -444,26 +479,64 @@ def run_deterministic_findings(bundle: DocumentBundle) -> list[Finding]:
         if is_ref:
             m_dot = re.search(r"(?:\s|^)(\.[A-Za-z]{2,})", txt)
             if m_dot and not re.match(r"^\.e\d+", m_dot.group(1), re.I):
+                tok = m_dot.group(1)
                 _add(
                     FindingCategory.REFERENCES,
                     Severity.LOW,
-                    f"Possible stray leading full stop in reference: '{m_dot.group(1)}'.",
-                    f"Remove stray leading period before '{m_dot.group(1)[1:]}'.",
+                    f'Stray full stop before "{tok[1:]}" ("{tok}").',
+                    "",
                     line_start=ln.line_no,
                     page=ln.page,
-                    exact_quote=m_dot.group(1),
+                    exact_quote=tok,
                 )
             m_eloc = re.search(r"(\d{3,5})-(\d{3,5})\.e\1\b", txt)
             if m_eloc:
                 _add(
                     FindingCategory.REFERENCES,
                     Severity.MEDIUM,
-                    f"Likely malformed e-locator '{m_eloc.group(0)}' (repeats start page {m_eloc.group(1)} after '.e').",
-                    "Verify the exact e-locator (e.g., '.e6') against the published article.",
+                    f'"{m_eloc.group(0)}" repeats start page {m_eloc.group(1)} after ".e" (verify e-locator, e.g. ".e6").',
+                    "",
                     line_start=ln.line_no,
                     page=ln.page,
                     exact_quote=m_eloc.group(0),
                 )
+
+    # 1b. Cross-line checks for phrases split across PDF line wraps (e.g. "as previously\ndescribed." or "metabolic support\nThese")
+    body_seq = [ln for ln in bundle.lines if ln.section not in {"References", "Author Queries"} and ln.line_no > 0]
+    for i in range(len(body_seq) - 1):
+        a, b = body_seq[i], body_seq[i + 1]
+        if a.page != b.page or a.section != b.section:
+            continue
+        if re.search(r"as\s+previously\s*$", a.text, re.I) and re.match(r"^described\s*\.", b.text, re.I):
+            _add(
+                FindingCategory.LIKELY_ERRORS,
+                Severity.HIGH,
+                '"as previously described." has no citation.',
+                "",
+                line_start=a.line_no,
+                line_end=b.line_no,
+                page=a.page,
+                exact_quote="as previously",
+            )
+        if (
+            len(a.text) >= 48
+            and re.search(r"\b[a-z]{3,}\s*$", a.text)
+            and re.match(r"^(These|This|However|Moreover|Furthermore|Together|Notably|Importantly)\b", b.text)
+            and a.section != "Title & Front Matter"
+            and (b.bbox[1] - a.bbox[3]) < 12.0
+        ):
+            tail = a.text.split()[-1]
+            head = b.text.split()[0]
+            _add(
+                FindingCategory.LIKELY_ERRORS,
+                Severity.HIGH,
+                f'Possible missing full stop between "{tail}" and "{head}".',
+                "",
+                line_start=a.line_no,
+                line_end=b.line_no,
+                page=a.page,
+                exact_quote=tail,
+            )
 
     # 2. Empty table columns (e.g., Funding table missing Grant IDs)
     for tbl in bundle.tables:
@@ -471,8 +544,8 @@ def run_deterministic_findings(bundle: DocumentBundle) -> list[Finding]:
             _add(
                 FindingCategory.LIKELY_ERRORS,
                 Severity.HIGH,
-                f"Table {tbl.table_id} (p.{tbl.page}) has completely empty column(s): {', '.join(tbl.empty_columns)}.",
-                "Populate the missing column values (e.g., Grant IDs) before final submission.",
+                f'Table {tbl.table_id} (p.{tbl.page}): empty column(s) — {", ".join(tbl.empty_columns)}.',
+                "",
                 page=tbl.page,
             )
 
@@ -484,30 +557,35 @@ def run_deterministic_findings(bundle: DocumentBundle) -> list[Finding]:
         for d in drift_items:
             grouped_words[d["word"]].append(d["line_no"])
         for word, lnos in list(grouped_words.items())[:12]:
-            line_str = ", ".join(f"L{n}" for n in lnos[:6])
+            other_str = f" (also {', '.join(f'L{n}' for n in lnos[1:5])})" if len(lnos) > 1 else ""
             _add(
-                FindingCategory.CONSISTENCY,
+                FindingCategory.SMALL_TEXT_FIXES,
                 Severity.LOW,
-                f"Spelling variant '{word}' ({line_str}) conflicts with the document's predominant {pref} English style.",
-                f"Standardize '{word}' to {pref} spelling for consistency.",
+                f'"{word}" uses non-{pref} spelling{other_str}.',
+                "",
                 line_start=lnos[0],
                 exact_quote=word,
             )
 
-    # 4. Global consistency conflicts from preflight
+    # 4. Global consistency conflicts from preflight (anchor highlight on the minority variant!)
     for conflict in bundle.preflight_index.get("consistency_conflicts", []):
-        grp = conflict["group"]
-        var_desc = "; ".join(
-            f"'{k}' ({', '.join(f'L{n}' for n in v[:4])})"
-            for k, v in conflict["variants"].items()
+        variants = conflict["variants"]
+        # Pick the least-frequent variant as the primary highlight target so the PDF highlights the outlier
+        sorted_vars = sorted(variants.items(), key=lambda kv: (len(kv[1]), kv[1][0]))
+        outlier_term, outlier_lines = sorted_vars[0]
+        var_desc = " vs ".join(
+            f'"{k}" ({", ".join(f"L{n}" for n in v[:4])})'
+            for k, v in variants.items()
         )
-        first_line = next(iter(conflict["variants"].values()))[0]
+        # Skip descriptive pseudo-keys like "hyphen (e.g. Fig. 5A-B)" as literal search quote
+        quote_tok = outlier_term if "(" not in outlier_term else ""
         _add(
             FindingCategory.CONSISTENCY,
             Severity.LOW,
-            f"Inconsistent usage ({grp}): {var_desc}.",
-            "Standardize to a single consistent form throughout text and figures.",
-            line_start=first_line,
+            f"{var_desc}.",
+            "",
+            line_start=outlier_lines[0],
+            exact_quote=quote_tok,
         )
 
     # 5. Author-mark style propagation (e.g., if author changed 'l' -> 'L' or 'ml' -> 'mL')
@@ -519,15 +597,15 @@ def run_deterministic_findings(bundle: DocumentBundle) -> list[Finding]:
     if ml_fix_marked:
         marked_lines = {m.line_start for m in bundle.author_marks if m.line_start is not None}
         for ln in bundle.lines:
-            if ln.section == "References" or ln.line_no in marked_lines:
+            if ln.section in {"References", "Author Queries"} or ln.line_no < 0 or ln.line_no in marked_lines:
                 continue
             m_ml = re.search(r"\b(\d+(?:\.\d+)?\s*(?:mg/|µg/|ug/)?ml)\b", ln.text)
             if m_ml:
                 _add(
                     FindingCategory.CONSISTENCY,
                     Severity.MEDIUM,
-                    f"Based on your existing unit mark ('l' → 'L'), '{m_ml.group(1)}' also uses lowercase 'ml'.",
-                    f"Update '{m_ml.group(1)}' to uppercase 'mL' for consistency with your other proof marks.",
+                    f'"{m_ml.group(1)}" uses lowercase "ml" (match your existing unit mark to "mL").',
+                    "",
                     line_start=ln.line_no,
                     page=ln.page,
                     exact_quote=m_ml.group(1),
@@ -540,8 +618,8 @@ def run_deterministic_findings(bundle: DocumentBundle) -> list[Finding]:
         _add(
             FindingCategory.AUTHOR_QUERIES,
             Severity.HIGH,
-            f"Unanswered journal Author Queries detected: {ids}.",
-            "Provide explicit responses to each unanswered Author Query before returning the proof.",
+            f"Unanswered Author Queries: {ids}.",
+            "",
             page=unanswered[0].page,
         )
 

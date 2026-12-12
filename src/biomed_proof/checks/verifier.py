@@ -171,20 +171,19 @@ def verify_and_deduplicate_findings(
         if not is_dup:
             deduped.append(cand)
 
-    # Sort deterministically by category order, then severity, then line number
+    # Sort deterministically by category order, then line number (no priority/severity clutter)
     cat_order = {
         FindingCategory.LIKELY_ERRORS: 0,
-        FindingCategory.FIGURES: 1,
-        FindingCategory.SMALL_TEXT_FIXES: 2,
-        FindingCategory.CONSISTENCY: 3,
-        FindingCategory.REFERENCES: 4,
-        FindingCategory.AUTHOR_QUERIES: 5,
+        FindingCategory.INACCURATE: 1,
+        FindingCategory.FIGURES: 2,
+        FindingCategory.SMALL_TEXT_FIXES: 3,
+        FindingCategory.CONSISTENCY: 4,
+        FindingCategory.REFERENCES: 5,
+        FindingCategory.AUTHOR_QUERIES: 6,
     }
-    sev_order = {Severity.HIGH: 0, Severity.MEDIUM: 1, Severity.LOW: 2}
     deduped.sort(
         key=lambda f: (
             cat_order.get(f.category, 9),
-            sev_order.get(f.severity, 9),
             f.line_start if f.line_start is not None else 999999,
         )
     )

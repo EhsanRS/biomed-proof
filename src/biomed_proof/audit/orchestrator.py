@@ -138,7 +138,9 @@ def _parse_findings_from_json(payload: dict[str, Any], source_pass: str) -> list
         raw_cat = str(item.get("category", "Small text fixes")).strip().lower()
         cat = cat_lookup.get(raw_cat)
         if cat is None:
-            if "fig" in raw_cat:
+            if "inaccur" in raw_cat or "fact" in raw_cat:
+                cat = FindingCategory.INACCURATE
+            elif "fig" in raw_cat:
                 cat = FindingCategory.FIGURES
             elif "err" in raw_cat:
                 cat = FindingCategory.LIKELY_ERRORS

@@ -7,9 +7,12 @@ plus Local Ollama/vLLM and Instant Deterministic + PubMed/CrossRef mode.
 
 from __future__ import annotations
 
+import html
+import inspect
 import os
 import sys
 import tempfile
+import traceback
 from pathlib import Path
 from typing import Any
 
@@ -22,7 +25,12 @@ if _SRC_DIR.exists() and str(_SRC_DIR) not in sys.path:
 import gradio as gr
 
 from biomed_proof.audit.orchestrator import ZeroGPUTransformersRunner, run_full_audit
-from biomed_proof.audit.reporter import export_annotated_docx, export_csv, export_markdown
+from biomed_proof.audit.reporter import (
+    export_annotated_docx,
+    export_annotated_pdf,
+    export_csv,
+    export_markdown,
+)
 from biomed_proof.ingest.pipeline import prepare_document
 from biomed_proof.models import AuditReport, DocumentMode, FindingCategory, ModelConfig
 
@@ -121,9 +129,17 @@ body, .gradio-container {
 }
 
 .gradio-container {
+  box-sizing: border-box !important;
+  width: 100% !important;
+  min-width: 0 !important;
   max-width: 1320px !important;
   margin: 0 auto !important;
-  padding: 20px 28px 56px 28px !important;
+  /* side padding scales down on phones so the page never scrolls sideways */
+  padding: 20px clamp(0px, 2vw, 28px) 56px clamp(0px, 2vw, 28px) !important;
+}
+.gradio-container .main {
+  padding-left: clamp(8px, 2.2vw, 32px) !important;
+  padding-right: clamp(8px, 2.2vw, 32px) !important;
 }
 
 /* Remove Gradio's default noisy chrome & shadows */
@@ -133,13 +149,20 @@ body, .gradio-container {
   box-shadow: none !important;
 }
 
+/* Raw HTML blocks sit flush on the page grid (Gradio insets them ~12px by default,
+   which knocks the masthead, kickers and notes out of line with the controls) */
+.bp-flush,
+.bp-flush .html-container {
+  padding: 0 !important;
+}
+
 /* Top install & privacy strip — understated editorial bar */
 .bp-top-strip {
   background: #f4f3ef;
   border: 1px solid var(--rule);
   border-radius: 6px;
-  padding: 11px 16px;
-  margin-bottom: 18px;
+  padding: 12px 16px 13px 16px;
+  margin-bottom: 4px;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -169,8 +192,10 @@ body, .gradio-container {
   font-size: 0.77rem;
   color: var(--ink);
   white-space: normal;
-  word-break: break-word;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
   flex: 1;
+  min-width: 0;
   user-select: all;
 }
 .bp-copy-btn {
@@ -206,15 +231,15 @@ body, .gradio-container {
   justify-content: space-between;
   align-items: baseline;
   flex-wrap: wrap;
-  gap: 12px;
-  padding: 4px 0 16px 0;
-  margin-bottom: 24px;
+  gap: 8px 24px;
+  padding: 6px 0 14px 0;
+  margin-bottom: 8px;
   border-bottom: 1.5px solid var(--ink);
 }
 .bp-brand {
   display: flex;
   align-items: baseline;
-  gap: 14px;
+  gap: 6px 14px;
   flex-wrap: wrap;
 }
 .bp-wordmark {
@@ -231,12 +256,14 @@ body, .gradio-container {
 }
 .bp-tagline {
   font-size: 0.86rem;
+  line-height: 1.4;
   color: var(--ink-soft);
   margin: 0;
 }
 .bp-meta-links {
   font-family: 'IBM Plex Mono', ui-monospace, monospace;
   font-size: 0.75rem;
+  line-height: 1.5;
   color: var(--ink-faint);
   letter-spacing: 0.01em;
 }
@@ -247,33 +274,99 @@ body, .gradio-container {
 
 /* Clean workbench layout */
 .bp-workbench {
-  gap: 28px !important;
+  gap: 32px !important;
   align-items: flex-start !important;
+  margin-top: 10px;
 }
 
 .bp-rail {
   background: transparent !important;
   border: none !important;
-  padding: 0 24px 0 0 !important;
-  border-right: 1px solid var(--rule) !important;
+  padding: 0 !important;
   border-radius: 0 !important;
+  gap: 12px !important;
 }
 
 .bp-sheet {
   background: var(--sheet) !important;
   border: 1px solid var(--rule) !important;
   border-radius: 6px !important;
-  padding: 22px 26px 28px 26px !important;
-  min-height: 620px;
+  padding: 18px 28px 32px 28px !important;
+  min-height: 560px;
+  gap: 0 !important;
 }
 
 .bp-section-kicker {
   font-family: 'IBM Plex Mono', ui-monospace, monospace;
   font-size: 0.7rem;
+  line-height: 1.4;
   text-transform: uppercase;
   letter-spacing: 0.08em;
   color: var(--ink-faint);
-  margin: 0 0 8px 0;
+  margin: 0;
+}
+.bp-section-kicker.is-spaced {
+  margin-top: 12px;
+}
+
+/* Document type: three equal segments on one line (no orphaned third option) */
+.bp-seg .wrap {
+  display: grid !important;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px !important;
+}
+.bp-seg .wrap label {
+  position: relative;
+  justify-content: center;
+  min-width: 0;
+  margin: 0 !important;
+  padding: 7px 6px !important;
+  border: 1px solid var(--rule-strong) !important;
+  border-radius: 4px !important;
+  font-size: 0.84rem;
+}
+.bp-seg .wrap label.selected {
+  border-color: var(--ink) !important;
+}
+.bp-seg .wrap label input {
+  position: absolute !important;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+  margin: 0 !important;
+  pointer-events: none;
+}
+.bp-seg .wrap label span {
+  margin-left: 0 !important;
+  white-space: nowrap;
+}
+.bp-seg .wrap label:focus-within {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+/* Checkbox: box stays on the first line when the label wraps */
+.bp-check label {
+  align-items: flex-start !important;
+}
+.bp-check label input[type="checkbox"] {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+.bp-check label span {
+  line-height: 1.4;
+}
+
+/* Advanced settings: no box-inside-a-box */
+.bp-advanced .form {
+  border: none !important;
+  background: transparent !important;
+  gap: 12px !important;
+}
+.bp-advanced .form > .block {
+  padding-left: 0 !important;
+  padding-right: 0 !important;
+  border: none !important;
 }
 
 /* Primary action: flat editorial ink button */
@@ -286,7 +379,7 @@ body, .gradio-container {
   font-weight: 500 !important;
   letter-spacing: 0.01em !important;
   padding: 11px 16px !important;
-  margin-top: 6px !important;
+  margin-top: 4px !important;
   transition: background 120ms ease !important;
 }
 .bp-run-btn:hover {
@@ -298,9 +391,8 @@ body, .gradio-container {
   font-size: 0.79rem;
   line-height: 1.5;
   color: var(--ink-soft);
-  padding: 8px 0 2px 0;
-  border-top: 1px solid var(--rule);
-  margin-top: 6px;
+  padding: 0;
+  margin: 0;
 }
 .bp-note code {
   font-family: 'IBM Plex Mono', ui-monospace, monospace;
@@ -315,21 +407,22 @@ body, .gradio-container {
 .bp-metrics-bar {
   display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
-  gap: 20px;
-  padding-bottom: 14px;
-  margin-bottom: 16px;
-  border-bottom: 1px solid var(--rule);
+  align-items: flex-start;
+  gap: 10px 26px;
+  padding: 2px 0 12px 0;
+  margin: 0;
   font-family: 'IBM Plex Mono', ui-monospace, monospace;
   font-variant-numeric: tabular-nums;
 }
 .bp-metric {
   display: flex;
-  align-items: baseline;
-  gap: 6px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
 }
 .bp-metric-num {
-  font-size: 1.05rem;
+  font-size: 1.1rem;
+  line-height: 1.15;
   font-weight: 500;
   color: var(--ink);
 }
@@ -337,20 +430,80 @@ body, .gradio-container {
   color: var(--proof-red);
 }
 .bp-metric-lbl {
-  font-size: 0.72rem;
+  font-size: 0.68rem;
+  line-height: 1.3;
   color: var(--ink-faint);
   text-transform: uppercase;
   letter-spacing: 0.04em;
+  white-space: nowrap;
 }
+.bp-metric-sep {
+  align-self: stretch;
+  width: 1px;
+  background: var(--rule-strong);
+}
+
+/* Run progress gets its own strip at the top of the sheet, so the progress text
+   never prints over the report or the intro copy */
+.bp-status-box {
+  min-height: 78px;
+  margin-bottom: 14px;
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  background: var(--paper);
+}
+.bp-status-box.is-error {
+  min-height: 0;
+  padding: 11px 14px;
+  border-color: #e9c9c9;
+  background: #fdf6f5;
+  color: #7f1d1d;
+  font-size: 0.84rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.bp-status-box.is-error strong {
+  font-weight: 600;
+  color: var(--proof-red);
+}
+
+/* Findings table: readable sans cells that wrap inside fixed column widths */
+.bp-findings table,
+.bp-findings td,
+.bp-findings .virtual-row,
+.bp-findings .body-cell {
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif !important;
+  font-size: 0.8rem !important;
+  line-height: 1.45 !important;
+}
+.bp-findings th {
+  font-size: 0.72rem !important;
+  letter-spacing: 0.03em;
+}
+/* On narrow screens the whole table keeps a readable width and scrolls sideways
+   instead of crushing seven columns into one-letter-wide cells */
+.bp-table-scroll {
+  overflow-x: auto !important;
+}
+.bp-table-scroll .bp-findings {
+  min-width: 720px !important;
+}
+
+/* Export cards wrap two-up instead of squeezing file names down to "a… .md" */
+.bp-exports {
+  gap: 12px !important;
+}
+
 
 /* Editorial empty state inside the paper sheet */
 .bp-empty-state {
-  padding: 36px 8px 24px 8px;
-  max-width: 580px;
+  padding: 14px 0 8px 0;
+  max-width: 640px;
 }
 .bp-empty-title {
   font-family: 'Newsreader', Georgia, serif;
   font-size: 1.35rem;
+  line-height: 1.25;
   font-weight: 500;
   color: var(--ink);
   margin: 0 0 10px 0;
@@ -369,9 +522,10 @@ body, .gradio-container {
 }
 .bp-checklist li {
   display: grid;
-  grid-template-columns: 155px 1fr;
-  gap: 12px;
-  padding: 10px 0;
+  grid-template-columns: 172px minmax(0, 1fr);
+  gap: 4px 16px;
+  padding: 11px 0;
+  margin: 0;
   border-bottom: 1px solid var(--rule);
   font-size: 0.84rem;
   line-height: 1.45;
@@ -408,33 +562,84 @@ body, .gradio-container {
   font-size: 0.82em !important;
 }
 
-/* Restraint for tabs */
-.bp-sheet .tab-nav {
-  border-bottom: 1px solid var(--rule) !important;
-  margin-bottom: 14px !important;
-  gap: 4px !important;
+/* Restraint for tabs — text-width underline, aligned with the sheet's left edge */
+.bp-sheet [role="tablist"] {
+  gap: 26px !important;
 }
-.bp-sheet .tab-nav button {
-  font-size: 0.84rem !important;
+.bp-sheet [role="tab"] {
+  font-size: 0.86rem !important;
   font-weight: 500 !important;
   color: var(--ink-faint) !important;
+  height: 38px !important;
+  padding: 0 !important;
   border: none !important;
-  border-bottom: 2px solid transparent !important;
   border-radius: 0 !important;
-  padding: 8px 12px !important;
   background: transparent !important;
 }
-.bp-sheet .tab-nav button.selected {
+.bp-sheet [role="tab"]:hover {
   color: var(--ink) !important;
-  border-bottom: 2px solid var(--ink) !important;
+}
+.bp-sheet [role="tab"].selected,
+.bp-sheet [role="tab"][aria-selected="true"] {
+  color: var(--ink) !important;
+}
+.bp-sheet [role="tab"].selected::after,
+.bp-sheet [role="tab"][aria-selected="true"]::after {
+  background-color: var(--ink) !important;
+}
+.bp-sheet [role="tabpanel"] {
+  padding: 14px 0 0 0 !important;
+  border: none !important;
 }
 
 /* Subtle upload box */
-.bp-rail .upload-container,
-.bp-rail [data-testid="file"] {
+.bp-rail .bp-upload {
   border: 1px dashed var(--rule-strong) !important;
   background: var(--sheet) !important;
   border-radius: 6px !important;
+}
+.bp-rail .bp-upload .upload-container {
+  font-size: 0.86rem;
+  line-height: 1.5;
+  color: var(--ink-soft);
+}
+
+/* Stack the rail above the sheet before either column gets cramped */
+@media (max-width: 960px) {
+  .bp-workbench {
+    flex-direction: column !important;
+    gap: 24px !important;
+  }
+  .bp-workbench > .bp-rail,
+  .bp-workbench > .bp-sheet {
+    width: 100% !important;
+    min-width: 0 !important;
+    flex: 0 0 auto !important;
+  }
+  .bp-sheet {
+    min-height: 0;
+  }
+}
+@media (max-width: 960px) {
+  .bp-metric-sep {
+    display: none;
+  }
+}
+@media (max-width: 640px) {
+  .bp-sheet {
+    padding: 14px 16px 24px 16px !important;
+  }
+  .bp-copy-wrap {
+    flex-direction: column;
+    align-items: stretch;
+    padding: 10px 12px;
+  }
+  .bp-checklist li {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .bp-sheet [role="tablist"] {
+    gap: 18px !important;
+  }
 }
 
 /* Clean footer */
@@ -483,21 +688,49 @@ MASTHEAD_HTML = """
 EMPTY_SHEET_HTML = """
 <div class="bp-empty-state">
   <h2 class="bp-empty-title">Ready for a manuscript, proof, or grant.</h2>
-  <p class="bp-empty-lead">Upload a PDF or Word document on the left to inspect reading-order line numbers, cropped figure panels, cross-section inconsistencies, and citation metadata.</p>
+  <p class="bp-empty-lead">Upload a PDF or Word document to inspect reading-order line numbers, cropped figure panels, cross-section inconsistencies, and citation metadata.</p>
   <ul class="bp-checklist">
     <li><strong>Layout &amp; line numbers</strong><span>Detects single- and two-column zones, preserves existing proof margin numbers (or stamps <code>line_numbered.pdf</code>), and skips existing author marks.</span></li>
     <li><strong>Figures at 250 DPI</strong><span>Splits dense multi-panel figures into overlapping tiles, links cross-page legends, and cross-checks panel labels against text and Methods.</span></li>
     <li><strong>PubMed &amp; CrossRef</strong><span>Optional metadata-only lookup verifying author names, years, preprints vs. journals, and e-locators without sending manuscript prose.</span></li>
-    <li><strong>Word comments export</strong><span>Downloads a Markdown report, CSV, line-numbered PDF, and an annotated <code>.docx</code> with native Microsoft Word margin comments.</span></li>
+    <li><strong>Annotated PDF &amp; Word</strong><span>Downloads an annotated <code>.pdf</code> with color-coded highlights &amp; proof comments, an annotated <code>.docx</code> with Word margin comments, line-numbered PDF, Markdown, and CSV.</span></li>
   </ul>
 </div>
 """
 
 
+# Short, wrappable labels for the findings table's Status column (exports keep the raw values)
+_STATUS_LABELS = {
+    "verified_exact": "verified (exact)",
+    "verified_fuzzy": "verified (fuzzy)",
+    "verified_figure": "verified (figure)",
+    "verified_api": "verified (API)",
+    "unverified": "unverified",
+    "deterministic": "rule-based",
+}
+
+RUN_STATUS_HTML = '<div class="bp-status-box" role="status" aria-label="Audit progress"></div>'
+
+
+def _run_error_html(reason: str) -> str:
+    return (
+        '<div class="bp-status-box is-error" role="alert">'
+        f"<strong>Audit failed.</strong> {html.escape(reason)}"
+        "</div>"
+    )
+
+
+def _begin_run(uploaded_file: str | None):
+    """Validate the upload and open the progress strip before the (slow) audit starts."""
+    if not uploaded_file:
+        raise gr.Error("Upload a .pdf or .docx document first.")
+    return gr.update(value=RUN_STATUS_HTML, visible=True)
+
+
 def _render_metrics_html(report: AuditReport) -> str:
     stats = report.stats or {}
     cats = stats.get("counts_by_category", {})
-    likely = cats.get(FindingCategory.LIKELY_ERRORS.value, 0)
+    likely = cats.get(FindingCategory.LIKELY_ERRORS.value, 0) + cats.get(FindingCategory.INACCURATE.value, 0)
     figs = cats.get(FindingCategory.FIGURES.value, 0)
     refs_aqs = cats.get(FindingCategory.REFERENCES.value, 0) + cats.get(FindingCategory.AUTHOR_QUERIES.value, 0)
     return f"""
@@ -505,10 +738,11 @@ def _render_metrics_html(report: AuditReport) -> str:
   <div class="bp-metric"><span class="bp-metric-num">{stats.get('pages', 0)}</span><span class="bp-metric-lbl">Pages</span></div>
   <div class="bp-metric"><span class="bp-metric-num">{stats.get('lines', 0):,}</span><span class="bp-metric-lbl">Lines</span></div>
   <div class="bp-metric"><span class="bp-metric-num">{stats.get('figures', 0)}</span><span class="bp-metric-lbl">Figures ({stats.get('figure_tiles', 0)} tiles)</span></div>
-  <div class="bp-metric"><span class="bp-metric-num is-err">{likely}</span><span class="bp-metric-lbl">Likely errors</span></div>
+  <span class="bp-metric-sep" aria-hidden="true"></span>
+  <div class="bp-metric"><span class="bp-metric-num">{len(report.findings)}</span><span class="bp-metric-lbl">Findings</span></div>
+  <div class="bp-metric"><span class="bp-metric-num is-err">{likely}</span><span class="bp-metric-lbl">Errors &amp; inaccurate</span></div>
   <div class="bp-metric"><span class="bp-metric-num">{figs}</span><span class="bp-metric-lbl">Figures</span></div>
   <div class="bp-metric"><span class="bp-metric-num">{refs_aqs}</span><span class="bp-metric-lbl">Refs &amp; AQs</span></div>
-  <div class="bp-metric"><span class="bp-metric-num">{len(report.findings)}</span><span class="bp-metric-lbl">Total</span></div>
 </div>
 """
 
@@ -522,7 +756,7 @@ def _backend_note_html(backend_choice: str) -> str:
     if backend_choice == BACKEND_CHOICES[1]:
         return (
             '<div class="bp-note">Uses a larger open-weight model routed through your Hugging Face account. '
-            "Best for non-embargoed drafts; use <strong>Private on-Space review</strong> or local mode for confidential work.</div>"
+            "Best for non-embargoed drafts; use <strong>Private on-Space (recommended)</strong> or local mode for confidential work.</div>"
         )
     if backend_choice == BACKEND_CHOICES[2]:
         return (
@@ -569,18 +803,13 @@ def _update_model_choices(backend_choice: str):
     )
 
 
-def _filter_table(all_rows: list[list[str]], category_filter: str, severity_filter: str) -> list[list[str]]:
+def _filter_table(all_rows: list[list[str]], category_filter: str) -> list[list[str]]:
     if not all_rows:
         return []
-    return [
-        row
-        for row in all_rows
-        if (category_filter == "All" or row[1] == category_filter)
-        and (severity_filter == "All" or row[2] == severity_filter)
-    ]
+    return [row for row in all_rows if category_filter == "All" or row[1] == category_filter]
 
 
-def run_audit_ui(
+def _run_audit_core(
     uploaded_file: str | None,
     doc_mode: str,
     backend_choice: str,
@@ -666,23 +895,23 @@ def run_audit_ui(
             progress_cb=lambda msg: progress(0.6, desc=msg),
         )
 
-    progress(0.90, desc="Writing Markdown, CSV, line-numbered PDF, and Word comments (.docx)...")
+    progress(0.90, desc="Writing annotated PDF, Word comments (.docx), Markdown, and CSV...")
     md_path = work_dir / "audit_report.md"
     md_text = export_markdown(report, md_path)
     json_path = work_dir / "audit_report.json"
     json_path.write_text(report.model_dump_json(indent=2), encoding="utf-8")
     csv_path = export_csv(report, work_dir / "audit_report.csv")
+    ann_pdf_path = export_annotated_pdf(bundle, report, work_dir / f"{src_path.stem}_annotated.pdf")
     docx_path = export_annotated_docx(bundle, report, work_dir / f"{src_path.stem}_annotated.docx")
+
+    from biomed_proof.audit.reporter import _format_loc, _format_note
 
     table_rows = [
         [
-            f.id,
+            _format_loc(f),
             f.category.value,
-            f.severity.value.upper(),
-            f"{f.figure_ref + ' ' if f.figure_ref else ''}{f'L{f.line_start}' if f.line_start else ''}".strip() or "General",
-            f.issue,
-            f.suggested_fix,
-            f.verification_status.value,
+            _format_note(f),
+            _STATUS_LABELS.get(f.verification_status.value, f.verification_status.value.replace("_", " ")),
         ]
         for f in report.findings
     ]
@@ -697,17 +926,61 @@ def run_audit_ui(
     metrics_html = _render_metrics_html(report)
     progress(1.0, desc="Complete")
     return (
-        metrics_html,
+        gr.update(visible=False),
+        gr.update(value=metrics_html, visible=True),
+        gr.update(visible=False),
         md_text,
         table_rows,
         table_rows,
         tile_gallery,
+        str(ann_pdf_path) if ann_pdf_path else None,
         str(docx_path),
         bundle.line_numbered_pdf_path,
         str(md_path),
         str(csv_path),
         str(json_path),
     )
+
+
+_N_RUN_OUTPUTS = 13  # status strip + metrics + intro + report + rows state + table + gallery + 6 downloads
+
+
+def run_audit_ui(
+    uploaded_file: str | None,
+    doc_mode: str,
+    backend_choice: str,
+    selected_model: str,
+    custom_model_override: str,
+    vision_model_override: str,
+    custom_base_url: str,
+    custom_api_key: str,
+    verify_refs: bool,
+    dpi: int,
+    oauth_token: gr.OAuthToken | None,
+    progress=gr.Progress(track_tqdm=False),
+) -> tuple[Any, ...]:
+    """Run the audit; on failure, keep the page as it was and put the reason in the status strip."""
+    try:
+        return _run_audit_core(
+            uploaded_file,
+            doc_mode,
+            backend_choice,
+            selected_model,
+            custom_model_override,
+            vision_model_override,
+            custom_base_url,
+            custom_api_key,
+            verify_refs,
+            dpi,
+            oauth_token,
+            progress=progress,
+        )
+    except Exception as exc:  # noqa: BLE001 - surfaced to the user below
+        traceback.print_exc()
+        reason = str(getattr(exc, "message", "") or exc).strip() or exc.__class__.__name__
+        gr.Warning("Audit failed — see the message above the report.")
+        failed = gr.update(value=_run_error_html(reason), visible=True)
+        return (failed, *([gr.update()] * (_N_RUN_OUTPUTS - 1)))
 
 
 SKILL_INSTALL_MD = """
@@ -731,8 +1004,17 @@ docker compose -f docker-compose.local.yml up --build
 docker compose -f docker-compose.local.yml exec ollama ollama pull qwen3.5:27b
 ```
 
-Then open `http://localhost:7860`, choose **Local / Ollama / vLLM endpoint**, and leave **PubMed & CrossRef lookup** unchecked.
+Then open `http://localhost:7860`, choose **Custom / local lab server**, and leave **Verify references on PubMed & CrossRef** unchecked.
 """
+
+
+def _flush_html(value: str, **kwargs: Any) -> gr.HTML:
+    """Raw HTML block with Gradio's default inset removed, so it lines up with the controls."""
+    classes = ["bp-flush", *kwargs.pop("elem_classes", [])]
+    try:
+        return gr.HTML(value, elem_classes=classes, padding=False, **kwargs)
+    except TypeError:  # older Gradio without the `padding` argument; the .bp-flush CSS covers it
+        return gr.HTML(value, elem_classes=classes, **kwargs)
 
 
 def _build_theme() -> gr.Theme:
@@ -774,6 +1056,14 @@ def _build_theme() -> gr.Theme:
         input_background_fill_dark="#ffffff",
         input_border_color="#d4d1c9",
         input_border_color_dark="#d4d1c9",
+        input_border_color_focus="#18181b",
+        input_border_color_focus_dark="#18181b",
+        input_border_width="1px",
+        input_border_width_dark="1px",
+        input_shadow="none",
+        input_shadow_dark="none",
+        input_shadow_focus="none",
+        input_shadow_focus_dark="none",
         button_primary_background_fill="#18181b",
         button_primary_background_fill_dark="#18181b",
         button_primary_background_fill_hover="#27272a",
@@ -814,19 +1104,21 @@ def build_app() -> gr.Blocks:
         # Ensure consistent editorial paper theme regardless of OS dark-mode flag
         demo.load(None, None, None, js="() => { document.body.classList.remove('dark'); }")
 
-        gr.HTML(_build_top_strip_html())
-        gr.HTML(MASTHEAD_HTML)
+        _flush_html(_build_top_strip_html())
+        _flush_html(MASTHEAD_HTML)
         all_rows_state = gr.State([])
 
         with gr.Row(equal_height=False, elem_classes=["bp-workbench"]):
             # Left Rail: Compact editorial controls
             with gr.Column(scale=4, min_width=320, elem_classes=["bp-rail"]):
-                gr.HTML('<p class="bp-section-kicker">Document</p>')
+                _flush_html('<p class="bp-section-kicker">Document &middot; PDF or Word (.docx)</p>')
                 file_input = gr.File(
                     label="PDF or Word (.docx)",
+                    show_label=False,
                     file_types=[".pdf", ".docx"],
                     type="filepath",
-                    height=130,
+                    height=140,
+                    elem_classes=["bp-upload"],
                 )
                 mode_input = gr.Radio(
                     choices=[
@@ -836,9 +1128,10 @@ def build_app() -> gr.Blocks:
                     ],
                     value="manuscript",
                     label="Document type",
+                    elem_classes=["bp-seg"],
                 )
 
-                gr.HTML('<p class="bp-section-kicker" style="margin-top:10px;">Privacy &amp; Review Mode</p>')
+                _flush_html('<p class="bp-section-kicker is-spaced">Privacy &amp; Review Mode</p>')
                 backend_input = gr.Dropdown(
                     choices=BACKEND_CHOICES,
                     value=BACKEND_CHOICES[0],
@@ -849,20 +1142,23 @@ def build_app() -> gr.Blocks:
                     gr.LoginButton(value="Sign in with Hugging Face (optional)")
 
                 verify_refs_toggle = gr.Checkbox(
-                    label="Check bibliography on PubMed & CrossRef (references only — manuscript text is never sent)",
+                    label="Verify references on PubMed & CrossRef",
+                    info="Sends reference metadata only — manuscript text is never sent.",
                     value=False,
+                    elem_classes=["bp-check"],
                 )
 
-                with gr.Accordion("Advanced settings", open=False):
+                with gr.Accordion("Advanced settings", open=False, elem_classes=["bp-advanced"]):
                     model_dropdown = gr.Dropdown(
                         choices=ZEROGPU_MODELS,
                         value=ZEROGPU_MODELS[0],
-                        label="Open-source model preset (or type any model ID)",
+                        label="Model preset",
+                        info="Pick an open-source preset or type any model ID.",
                         allow_custom_value=True,
                     )
                     custom_model = gr.Textbox(
                         label="Custom model ID override",
-                        placeholder="e.g. Qwen/Qwen3.5-27B, zai-org/GLM-5.3-Flash",
+                        placeholder="e.g. Qwen/Qwen3.5-27B",
                     )
                     vision_model = gr.Textbox(
                         label="Paired vision model (for text-only models)",
@@ -885,7 +1181,7 @@ def build_app() -> gr.Blocks:
                         maximum=300,
                         step=10,
                         value=250,
-                        label="Figure zoom resolution (DPI)",
+                        label="Figure resolution (DPI)",
                     )
 
                 run_btn = gr.Button(
@@ -893,48 +1189,51 @@ def build_app() -> gr.Blocks:
                     variant="primary",
                     elem_classes=["bp-run-btn"],
                 )
-                privacy_note = gr.HTML(_backend_note_html(BACKEND_CHOICES[0]))
+                privacy_note = _flush_html(_backend_note_html(BACKEND_CHOICES[0]))
 
             # Right Main Desk: Crisp white paper sheet
             with gr.Column(scale=9, elem_classes=["bp-sheet"]):
-                metrics_panel = gr.HTML(EMPTY_SHEET_HTML)
+                # Progress strip (while running) and metrics bar (after a run) sit above the tabs
+                status_panel = _flush_html("", visible=False)
+                metrics_panel = _flush_html("", visible=False)
                 with gr.Tabs():
                     with gr.Tab("Audit Report"):
+                        empty_state = _flush_html(EMPTY_SHEET_HTML)
                         report_md = gr.Markdown(
                             value="",
                             elem_classes=["bp-report-prose"],
                         )
                     with gr.Tab("Findings"):
-                        with gr.Row():
-                            cat_filter = gr.Dropdown(
-                                choices=["All"] + [c.value for c in FindingCategory],
-                                value="All",
-                                label="Category",
-                            )
-                            sev_filter = gr.Dropdown(
-                                choices=["All", "HIGH", "MEDIUM", "LOW"],
-                                value="All",
-                                label="Severity",
-                            )
-                        findings_table = gr.Dataframe(
-                            headers=["ID", "Category", "Severity", "Location", "Issue", "Suggested Fix", "Verification"],
-                            wrap=True,
-                            interactive=False,
+                        cat_filter = gr.Dropdown(
+                            choices=["All"] + [c.value for c in FindingCategory],
+                            value="All",
+                            label="Category",
                         )
+                        with gr.Column(elem_classes=["bp-table-scroll"]):
+                            findings_table = gr.Dataframe(
+                                headers=["Location", "Category", "Note", "Status"],
+                                column_widths=["13%", "17%", "56%", "14%"],
+                                wrap=True,
+                                interactive=False,
+                                show_label=False,
+                                elem_classes=["bp-findings"],
+                            )
                     with gr.Tab("Figures"):
                         fig_gallery = gr.Gallery(
                             label="Cropped 250-DPI figure tiles",
+                            show_label=False,
                             columns=2,
-                            height="auto",
+                            height=640,
+                            object_fit="contain",
                         )
                     with gr.Tab("Exports"):
-                        with gr.Row():
-                            dl_docx = gr.File(label="Annotated Word (.docx margin comments)")
-                            dl_pdf = gr.File(label="Line-numbered PDF")
-                        with gr.Row():
-                            dl_md = gr.File(label="Markdown report (.md)")
-                            dl_csv = gr.File(label="Spreadsheet (.csv)")
-                            dl_json = gr.File(label="Structured JSON (.json)")
+                        with gr.Row(elem_classes=["bp-exports"]):
+                            dl_ann_pdf = gr.File(label="Annotated PDF (highlights & comments)", height=120, min_width=280)
+                            dl_docx = gr.File(label="Annotated Word (.docx)", height=120, min_width=280)
+                            dl_pdf = gr.File(label="Line-numbered PDF", height=120, min_width=280)
+                            dl_md = gr.File(label="Markdown report (.md)", height=120, min_width=280)
+                            dl_csv = gr.File(label="Spreadsheet (.csv)", height=120, min_width=280)
+                            dl_json = gr.File(label="Structured JSON (.json)", height=120, min_width=280)
                     with gr.Tab("CLI & Skill"):
                         gr.Markdown(SKILL_INSTALL_MD, elem_classes=["bp-report-prose"])
 
@@ -946,12 +1245,7 @@ def build_app() -> gr.Blocks:
 
         cat_filter.change(
             fn=_filter_table,
-            inputs=[all_rows_state, cat_filter, sev_filter],
-            outputs=[findings_table],
-        )
-        sev_filter.change(
-            fn=_filter_table,
-            inputs=[all_rows_state, cat_filter, sev_filter],
+            inputs=[all_rows_state, cat_filter],
             outputs=[findings_table],
         )
 
@@ -983,7 +1277,18 @@ def build_app() -> gr.Blocks:
                 progress=progress,
             )
 
+        # Show progress only on the dedicated strip (older Gradio falls back to the first output,
+        # which is the same strip)
+        progress_kwargs: dict[str, Any] = {}
+        if "show_progress_on" in inspect.signature(run_btn.click).parameters:
+            progress_kwargs["show_progress_on"] = [status_panel]
+
         run_btn.click(
+            fn=_begin_run,
+            inputs=[file_input],
+            outputs=[status_panel],
+            show_progress="hidden",
+        ).success(
             fn=run_audit_ui if _OAUTH_ENABLED else _run_without_oauth,
             inputs=[
                 file_input,
@@ -998,17 +1303,21 @@ def build_app() -> gr.Blocks:
                 dpi_slider,
             ],
             outputs=[
+                status_panel,
                 metrics_panel,
+                empty_state,
                 report_md,
                 all_rows_state,
                 findings_table,
                 fig_gallery,
+                dl_ann_pdf,
                 dl_docx,
                 dl_pdf,
                 dl_md,
                 dl_csv,
                 dl_json,
             ],
+            **progress_kwargs,
         )
 
     return demo
