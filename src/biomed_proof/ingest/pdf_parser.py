@@ -58,6 +58,8 @@ class _RawLine:
     page_width: float
     page_height: float
     red_spans: list[str] | None = None
+    had_leading_space: bool = False
+    had_trailing_space: bool = False
 
     @property
     def y_mid(self) -> float:
@@ -117,9 +119,12 @@ def _extract_raw_lines(doc: fitz.Document) -> list[list[_RawLine]]:
                             if float(cb[0]) - float(pb[2]) > 1.2 and not parts[-1].endswith(" ") and not stxt.startswith(" "):
                                 parts.append(" ")
                         parts.append(stxt)
-                    text = "".join(parts).strip()
+                    raw_joined = "".join(parts)
+                    text = raw_joined.strip()
                     if not text:
                         continue
+                    had_leading_space = raw_joined[:1].isspace()
+                    had_trailing_space = raw_joined[-1:].isspace()
                     x0 = min(float(s.get("bbox", (0, 0, 0, 0))[0]) for s in grp)
                     y0 = min(float(s.get("bbox", (0, 0, 0, 0))[1]) for s in grp)
                     x1 = max(float(s.get("bbox", (0, 0, 0, 0))[2]) for s in grp)
@@ -148,6 +153,8 @@ def _extract_raw_lines(doc: fitz.Document) -> list[list[_RawLine]]:
                             page_width=pw,
                             page_height=ph,
                             red_spans=red_spans,
+                            had_leading_space=had_leading_space,
+                            had_trailing_space=had_trailing_space,
                         )
                     )
         pages_lines.append(raw_lines)
@@ -359,7 +366,12 @@ def _order_page_lines(
             # Same visual line if y_mid within 4.5pt and horizontally non-overlapping (or adjacent)
             if abs(ln.y_mid - prev.y_mid) <= 4.5 and ln.x0 >= prev.x0 - 2.0:
                 gap = ln.x0 - prev.x1
-                sep = " " if (gap > 1.2 and not prev.text.endswith(" ") and not ln.text.startswith(" ")) else ""
+                needs_space = (
+                    (prev.had_trailing_space or ln.had_leading_space or gap > 1.2)
+                    and not prev.text.endswith(" ")
+                    and not ln.text.startswith(" ")
+                )
+                sep = " " if needs_space else ""
                 combined_red = list(prev.red_spans or []) + list(ln.red_spans or [])
                 merged[-1] = _RawLine(
                     page=prev.page,
@@ -373,6 +385,8 @@ def _order_page_lines(
                     page_width=prev.page_width,
                     page_height=prev.page_height,
                     red_spans=combined_red,
+                    had_leading_space=prev.had_leading_space,
+                    had_trailing_space=ln.had_trailing_space,
                 )
             else:
                 merged.append(ln)

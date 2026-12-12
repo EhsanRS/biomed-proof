@@ -128,7 +128,16 @@ def _extract_json_payload(raw_text: str) -> dict[str, Any]:
         parsed = json.loads(cleaned)
         return parsed if isinstance(parsed, dict) else {"findings": []}
     except json.JSONDecodeError:
-        return {"findings": []}
+        # Salvage any complete finding objects if a model hit max_tokens mid-JSON array
+        salvaged: list[dict[str, Any]] = []
+        for m_obj in re.finditer(r"\{[^{}]*\"issue\"\s*:[^{}]*\}", cleaned, flags=re.S):
+            try:
+                obj = json.loads(m_obj.group(0))
+                if isinstance(obj, dict) and obj.get("issue"):
+                    salvaged.append(obj)
+            except json.JSONDecodeError:
+                continue
+        return {"findings": salvaged}
 
 
 def _parse_findings_from_json(payload: dict[str, Any], source_pass: str) -> list[Finding]:
@@ -339,6 +348,16 @@ class ZeroGPUTransformersRunner:
                 tokenize=False,
                 add_generation_prompt=True,
             )
+
+        # Force Qwen3/Qwen3.5 models to skip <think> tokens and emit JSON immediately on ZeroGPU
+        prefixed_brace = False
+        if "qwen3" in self.config.model_id.lower():
+            if "</think>" not in rendered[-40:]:
+                rendered += "<think>\n\n</think>\n{"
+            else:
+                rendered += "{"
+            prefixed_brace = True
+
         inputs = processor(
             text=[rendered],
             images=images if images else None,
@@ -348,7 +367,7 @@ class ZeroGPUTransformersRunner:
 
         do_sample = self.config.temperature > 0
         gen_kwargs: dict[str, Any] = {
-            "max_new_tokens": min(self.config.max_tokens, 900),
+            "max_new_tokens": min(self.config.max_tokens, 1024),
             "do_sample": do_sample,
         }
         if do_sample:
@@ -357,7 +376,8 @@ class ZeroGPUTransformersRunner:
         with torch.inference_mode():
             out_ids = model.generate(**inputs, **gen_kwargs)
         gen_ids = out_ids[:, inputs["input_ids"].shape[1] :]
-        return processor.batch_decode(gen_ids, skip_special_tokens=True)[0]
+        decoded = processor.batch_decode(gen_ids, skip_special_tokens=True)[0]
+        return ("{" + decoded) if prefixed_brace else decoded
 
 
 def _chunk_section_lines(
@@ -454,14 +474,45 @@ def run_llm_passes(
         if _out_of_budget() or (fig_budget is not None and f_i > 1 and _elapsed() >= fig_budget):
             break
         _log(f"Pass 2/5: Inspecting {fig.label} ({len(fig.tiles)} high-res tile(s), {f_i}/{len(bundle.figures)})...")
-        prompt = build_figure_audit_prompt(fig, bundle)
         tile_paths = [t.image_path for t in fig.tiles]
-        if is_zerogpu and len(tile_paths) > 2:
-            # Prefer zoomed half-tiles over full overview on ZeroGPU to maximize OCR detail within 90s
-            zoomed = [t.image_path for t in fig.tiles if t.region_label != "full"]
-            tile_paths = (zoomed or tile_paths)[:2]
-        raw = runner.generate(prompt, image_paths=tile_paths)
-        findings.extend(_parse_findings_from_json(_extract_json_payload(raw), f"figure:{fig.label}"))
+        if not is_zerogpu and len(tile_paths) >= 4:
+            # Split 4-quadrant figures into 2 focused 2-tile calls (top half & bottom half)
+            # so API providers don't downscale tiny 5pt gene symbols and legend keys!
+            sub_batches = [
+                ("top half (upper-left & upper-right panels)", tile_paths[:2]),
+                ("bottom half (lower-left & lower-right panels)", tile_paths[2:4]),
+            ]
+            for region_desc, batch_paths in sub_batches:
+                prompt = build_figure_audit_prompt(fig, bundle, tile_region_note=region_desc)
+                raw = runner.generate(prompt, image_paths=batch_paths)
+                findings.extend(_parse_findings_from_json(_extract_json_payload(raw), f"figure:{fig.label}:{region_desc[:6]}"))
+        elif is_zerogpu and len(tile_paths) >= 4:
+            # On ZeroGPU, stitch top-pair and bottom-pair into 2 half-figure images so 100% of every figure is seen!
+            try:
+                from PIL import Image
+
+                def _stitch_h(p_left: str, p_right: str, out_path: Path) -> str:
+                    with Image.open(p_left) as a, Image.open(p_right) as b:
+                        h = max(a.height, b.height)
+                        canvas = Image.new("RGB", (a.width + b.width, h), (255, 255, 255))
+                        canvas.paste(a, (0, 0))
+                        canvas.paste(b, (a.width, 0))
+                        canvas.save(out_path)
+                    return str(out_path)
+
+                base_dir = Path(tile_paths[0]).parent
+                top_strip = _stitch_h(tile_paths[0], tile_paths[1], base_dir / f"{fig.figure_id}_top_strip.png")
+                bot_strip = _stitch_h(tile_paths[2], tile_paths[3], base_dir / f"{fig.figure_id}_bot_strip.png")
+                prompt = build_figure_audit_prompt(fig, bundle, tile_region_note="full figure (top & bottom halves)")
+                raw = runner.generate(prompt, image_paths=[top_strip, bot_strip])
+            except Exception:
+                prompt = build_figure_audit_prompt(fig, bundle)
+                raw = runner.generate(prompt, image_paths=tile_paths[:2])
+            findings.extend(_parse_findings_from_json(_extract_json_payload(raw), f"figure:{fig.label}"))
+        else:
+            prompt = build_figure_audit_prompt(fig, bundle)
+            raw = runner.generate(prompt, image_paths=tile_paths)
+            findings.extend(_parse_findings_from_json(_extract_json_payload(raw), f"figure:{fig.label}"))
 
     if not _out_of_budget():
         _log("Pass 3/5: Cross-checking Abstract, Results, Methods, Tables, and biological claims...")
@@ -524,7 +575,7 @@ def run_full_audit(
     bundle: DocumentBundle,
     model_config: ModelConfig,
     verify_citations_online: bool = False,
-    max_refs_online: int = 60,
+    max_refs_online: int = 140,
     progress_cb: Callable[[str], None] | None = None,
     custom_runner: Any | None = None,
 ) -> AuditReport:

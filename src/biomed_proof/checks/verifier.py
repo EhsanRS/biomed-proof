@@ -99,6 +99,15 @@ def verify_and_deduplicate_findings(
                     f_copy.verification_status = VerificationStatus.VERIFIED_FIGURE
                     matched_fig = True
                     break
+            # For raster figures (no embedded PDF vector text), trust VLM visual inspection of an existing figure
+            if not matched_fig and f_copy.figure_ref:
+                ref_low = f_copy.figure_ref.lower()
+                for fig in bundle.figures:
+                    if not fig.vector_text_lines and fig.label.lower() in ref_low:
+                        f_copy.verification_status = VerificationStatus.VERIFIED_FIGURE
+                        f_copy.page = f_copy.page or fig.page
+                        matched_fig = True
+                        break
             if matched_fig:
                 if f_copy.line_start in line_map:
                     f_copy.page = f_copy.page or line_map[f_copy.line_start].page
@@ -186,7 +195,20 @@ def verify_and_deduplicate_findings(
                     existing.line_start = cand.line_start
                     existing.line_end = cand.line_end
                 break
-            if (same_line or same_fig) and fuzz.token_set_ratio(cand.issue.lower(), existing.issue.lower()) >= 75:
+            # Merge deterministic + LLM duplicates targeting the exact same line & overlapping quote
+            c_q = _norm(cand.exact_quote)
+            e_q = _norm(existing.exact_quote)
+            same_quote_on_line = (
+                same_line
+                and cand.category == existing.category
+                and len(c_q) >= 4
+                and len(e_q) >= 4
+                and (c_q in e_q or e_q in c_q or fuzz.ratio(c_q, e_q) >= 82)
+            )
+            if same_quote_on_line:
+                is_dup = True
+                break
+            if (same_line or same_fig) and fuzz.token_set_ratio(cand.issue.lower(), existing.issue.lower()) >= 72:
                 is_dup = True
                 # Keep higher-severity or better-verified version
                 if cand.severity == Severity.HIGH and existing.severity != Severity.HIGH:

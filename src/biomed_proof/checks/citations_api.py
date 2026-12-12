@@ -188,7 +188,7 @@ def _evaluate_match(
     if ref_year_num and matched_year and ref_year_num != matched_year:
         discrepancies.append(f"Year listed as {ref_year_num}, but CrossRef/PubMed record is {matched_year}.")
 
-    # 2. First author surname mismatch
+    # 2. First author & co-author surname check
     if matched_authors and ref.first_author:
         api_first_surname = matched_authors[0].split(",")[0].split()[0].lower()
         ref_first_low = ref.first_author.lower()
@@ -196,6 +196,27 @@ def _evaluate_match(
             discrepancies.append(
                 f"First author listed as '{ref.first_author}', while matched record has '{matched_authors[0]}'."
             )
+        # Co-author surname verification when the reference lists explicit co-authors before (YYYY)
+        m_auth_block = re.match(r"^(.{12,260}?)\s*\((?:19|20)\d{2}", ref.raw_text)
+        if m_auth_block and len(matched_authors) >= 2 and title_score >= 0.78:
+            auth_block = m_auth_block.group(1)
+            auth_low = auth_block.lower()
+            # Only verify co-authors listed explicitly (not truncated after 1st author via "et al.")
+            if not re.match(r"^[^,]+,\s*[A-Z.\s]+et\s+al\.", auth_block, re.I):
+                expected_co = [
+                    a.split(",")[0].strip()
+                    for a in matched_authors[1:4]
+                    if a.split(",")[0].strip() and len(a.split(",")[0].strip()) >= 3
+                ]
+                missing_co = [
+                    s for s in expected_co
+                    if s.lower() not in auth_low and fuzz.partial_ratio(s.lower(), auth_low) < 80
+                ]
+                # Require strong evidence: either >=2 expected co-authors missing or a non-et-al list missing a co-author
+                if len(missing_co) >= 2 or (missing_co and "et al" not in auth_low):
+                    discrepancies.append(
+                        f"Author list may not match publisher record (expected {', '.join(matched_authors[:4])})."
+                    )
 
     # 3. Preprint vs Journal mismatch (e.g., bioRxiv cited as Bioinformatics)
     # Note: Cold Spring Harbor journals like Genome Research (10.1101/gr.*) share the 10.1101 prefix,
@@ -248,8 +269,8 @@ def _evaluate_match(
 
 async def _verify_all_async(
     references: list[ReferenceEntry],
-    max_refs: int = 80,
-    concurrency: int = 4,
+    max_refs: int = 140,
+    concurrency: int = 5,
 ) -> list[CitationVerification]:
     sem = asyncio.Semaphore(concurrency)
     results: list[CitationVerification] = []
@@ -273,7 +294,7 @@ async def _verify_all_async(
 
 def verify_references_online(
     references: list[ReferenceEntry],
-    max_refs: int = 80,
+    max_refs: int = 140,
 ) -> tuple[list[CitationVerification], list[Finding]]:
     """Verify bibliography entries against CrossRef and PubMed (metadata-only).
 

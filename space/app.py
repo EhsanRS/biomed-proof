@@ -102,7 +102,7 @@ class ZeroGPUSpaceRunner:
         all_findings = run_deterministic_findings(bundle)
         citation_verifications = []
         if verify_refs and bundle.references:
-            citation_verifications, api_findings = verify_references_online(bundle.references, max_refs=60)
+            citation_verifications, api_findings = verify_references_online(bundle.references, max_refs=140)
             all_findings.extend(api_findings)
 
         # Pre-download model weights to local disk on CPU so ZeroGPU quota is never spent downloading

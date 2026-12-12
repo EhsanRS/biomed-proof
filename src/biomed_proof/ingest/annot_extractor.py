@@ -86,6 +86,27 @@ def extract_pdf_annotations(pdf_path: Path, lines: list[TextLine]) -> list[Autho
                         author=author,
                     )
                 )
+
+            # Also capture filled PDF form widgets (common on journal proof AQ reply sheets)
+            for widget in page.widgets() or []:
+                val = str(getattr(widget, "field_value", "") or "").strip()
+                if not val or val.lower() in {"off", "no", "false"}:
+                    continue
+                rect = widget.rect
+                l_start, l_end, fallback_text = _nearest_line_range(page_idx + 1, rect, lines_by_page)
+                marks.append(
+                    AuthorMark(
+                        mark_id=f"PM{len(marks) + 1}",
+                        source="pdf_widget",
+                        mark_type="FormReply",
+                        page=page_idx + 1,
+                        line_start=l_start,
+                        line_end=l_end,
+                        covered_text=fallback_text[:300],
+                        comment=val[:500],
+                        author="",
+                    )
+                )
     finally:
         doc.close()
     return marks

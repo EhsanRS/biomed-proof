@@ -150,9 +150,13 @@ def _merge_rects(rects: list[fitz.Rect], margin: float = 18.0) -> list[fitz.Rect
 
 
 def _extract_vector_text_in_rect(page: fitz.Page, rect: fitz.Rect) -> tuple[list[str], list[str]]:
-    """Extract all selectable vector text inside a figure box (axis labels, gene names, panel keys)."""
+    """Extract selectable vector text inside a figure box (axis labels, gene names, panel keys),
+    filtering out pure numeric tick marks so gene/legend labels are never crowded out.
+    """
     tokens: list[str] = []
     lines_out: list[str] = []
+    seen_lines: set[str] = set()
+    pure_num_re = re.compile(r"^[\s\-+±.,0-9%eE×x]+$")
     try:
         d = page.get_text("dict", clip=rect)
         for b in d.get("blocks", []):
@@ -160,12 +164,15 @@ def _extract_vector_text_in_rect(page: fitz.Page, rect: fitz.Rect) -> tuple[list
                 continue
             for ln in b.get("lines", []):
                 txt = "".join(s.get("text", "") for s in ln.get("spans", [])).strip()
-                if txt:
+                if not txt or pure_num_re.match(txt):
+                    continue
+                if txt not in seen_lines:
+                    seen_lines.add(txt)
                     lines_out.append(txt)
-                    for tok in re.split(r"[\s,;()]+", txt):
-                        tok = tok.strip()
-                        if len(tok) >= 2:
-                            tokens.append(tok)
+                for tok in re.split(r"[\s,;()]+", txt):
+                    tok = tok.strip()
+                    if len(tok) >= 2 and not pure_num_re.match(tok):
+                        tokens.append(tok)
     except Exception:
         pass
     # Deduplicate preserving order
