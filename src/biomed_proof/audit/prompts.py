@@ -16,6 +16,7 @@ STRICT RULES:
 3. Cite exact integer line numbers (`line_start`, `line_end`) from the `[L###|...]` tags provided in the text.
 4. Include a short verbatim `exact_quote` copied directly from the text or figure so our programmatic verifier can confirm it.
 5. Output ONLY valid JSON matching the exact schema requested: {"findings": [...]}. No prose outside the JSON.
+6. Plain-text transcripts do NOT show font italics or bold — NEVER claim a gene or species name "should be italicized" in body text (only flag wrong capitalization such as 'Egr1' for a zebrafish gene or 'AXL' among lowercase zebrafish genes).
 """
 
 FINDING_SCHEMA_DESC = """Return JSON of the exact shape:
@@ -49,10 +50,10 @@ def build_section_audit_prompt(
         for m in bundle.author_marks[:40]
     ]
     organism_rules = {
-        "zebrafish": "Zebrafish nomenclature: genes italicized lowercase (e.g. csf1ra, egr1); proteins Title Case non-italic (Csf1ra, Egr1); transgenes Tg(promoter:reporter) consistently formatted.",
-        "mouse": "Mouse nomenclature: genes italicized Title Case (e.g. Csf1r, Egr1); proteins ALL CAPS non-italic (CSF1R, EGR1).",
-        "human": "Human nomenclature: genes italicized ALL CAPS (e.g. CSF1R, EGR1); proteins ALL CAPS non-italic.",
-    }.get(bundle.detected_organism, "Check species-appropriate gene vs protein capitalization & italicization consistency.")
+        "zebrafish": "Zebrafish nomenclature: genes lowercase (e.g. csf1ra, egr1); proteins Title Case (Csf1ra, Egr1); transgenes Tg(promoter:reporter) consistently formatted. Do NOT comment on italics in plain text.",
+        "mouse": "Mouse nomenclature: genes Title Case (e.g. Csf1r, Egr1); proteins ALL CAPS (CSF1R, EGR1). Do NOT comment on italics in plain text.",
+        "human": "Human nomenclature: genes and proteins ALL CAPS (e.g. CSF1R, EGR1). Do NOT comment on italics in plain text.",
+    }.get(bundle.detected_organism, "Check species-appropriate gene vs protein capitalization consistency. Do NOT comment on italics in plain text.")
 
     mode_extra = ""
     if bundle.mode == DocumentMode.GRANT:

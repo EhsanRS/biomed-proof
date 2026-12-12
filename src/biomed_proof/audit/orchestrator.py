@@ -348,7 +348,7 @@ class ZeroGPUTransformersRunner:
 
         do_sample = self.config.temperature > 0
         gen_kwargs: dict[str, Any] = {
-            "max_new_tokens": min(self.config.max_tokens, 2048),
+            "max_new_tokens": min(self.config.max_tokens, 900),
             "do_sample": do_sample,
         }
         if do_sample:
@@ -360,7 +360,11 @@ class ZeroGPUTransformersRunner:
         return processor.batch_decode(gen_ids, skip_special_tokens=True)[0]
 
 
-def _chunk_section_lines(bundle: DocumentBundle, max_lines_per_chunk: int = 160) -> list[tuple[str, str]]:
+def _chunk_section_lines(
+    bundle: DocumentBundle,
+    max_lines_per_chunk: int = 160,
+    merge_small_sections: bool = False,
+) -> list[tuple[str, str]]:
     """Group non-reference lines by section and split oversized sections with small overlap."""
     grouped: list[tuple[str, list[str]]] = []
     for ln in bundle.lines:
@@ -377,18 +381,30 @@ def _chunk_section_lines(bundle: DocumentBundle, max_lines_per_chunk: int = 160)
         else:
             grouped.append((ln.section, [formatted]))
 
-    chunks: list[tuple[str, str]] = []
+    raw_chunks: list[tuple[str, list[str]]] = []
     for sec_name, sec_lines in grouped:
         if len(sec_lines) <= max_lines_per_chunk:
-            chunks.append((sec_name, "\n".join(sec_lines)))
+            raw_chunks.append((sec_name, sec_lines))
         else:
             step = max_lines_per_chunk - 12
             part = 1
             for start in range(0, len(sec_lines), step):
                 sub = sec_lines[start : start + max_lines_per_chunk]
-                chunks.append((f"{sec_name} (part {part})", "\n".join(sub)))
+                raw_chunks.append((f"{sec_name} (part {part})", sub))
                 part += 1
-    return chunks
+
+    if merge_small_sections:
+        merged: list[tuple[str, list[str]]] = []
+        for label, lines_list in raw_chunks:
+            if merged and (len(merged[-1][1]) + len(lines_list)) <= max_lines_per_chunk:
+                prev_label, prev_lines = merged[-1]
+                new_label = prev_label if label in prev_label else f"{prev_label} + {label}"
+                merged[-1] = (new_label, prev_lines + lines_list)
+            else:
+                merged.append((label, list(lines_list)))
+        return [(lbl, "\n".join(ls)) for lbl, ls in merged]
+
+    return [(lbl, "\n".join(ls)) for lbl, ls in raw_chunks]
 
 
 def run_llm_passes(
@@ -406,16 +422,28 @@ def run_llm_passes(
 
     t0 = time.monotonic()
 
+    def _elapsed() -> float:
+        return time.monotonic() - t0
+
     def _out_of_budget() -> bool:
-        return max_seconds is not None and (time.monotonic() - t0) >= max_seconds
+        return max_seconds is not None and _elapsed() >= max_seconds
 
     findings: list[Finding] = []
-    # Use larger section chunks on ZeroGPU so 20+ page papers finish comfortably inside the 90s GPU cap
-    chunk_limit = 520 if model_config.backend == "zerogpu" else 160
-    chunks = _chunk_section_lines(bundle, max_lines_per_chunk=chunk_limit)
+    is_zerogpu = model_config.backend == "zerogpu"
+    # Merge small sections into ~520-line batches on ZeroGPU so 20+ page papers take ~4 text passes instead of 12
+    chunks = _chunk_section_lines(
+        bundle,
+        max_lines_per_chunk=520 if is_zerogpu else 160,
+        merge_small_sections=is_zerogpu,
+    )
+
+    # Reserve GPU budget across phases so Pass 1 never starves Figures or Cross-section checks
+    has_figs = bool(bundle.figures)
+    text_budget = (max_seconds * (0.48 if has_figs else 0.72)) if max_seconds is not None else None
+    fig_budget = (max_seconds * 0.84) if max_seconds is not None else None
 
     for idx, (sec_name, chunk_txt) in enumerate(chunks, start=1):
-        if _out_of_budget():
+        if _out_of_budget() or (text_budget is not None and idx > 1 and _elapsed() >= text_budget):
             break
         _log(f"Pass 1/5: Auditing text section {idx}/{len(chunks)} ({sec_name})...")
         prompt = build_section_audit_prompt(sec_name, chunk_txt, bundle)
@@ -423,12 +451,12 @@ def run_llm_passes(
         findings.extend(_parse_findings_from_json(_extract_json_payload(raw), f"section:{sec_name}"))
 
     for f_i, fig in enumerate(bundle.figures, start=1):
-        if _out_of_budget():
+        if _out_of_budget() or (fig_budget is not None and f_i > 1 and _elapsed() >= fig_budget):
             break
         _log(f"Pass 2/5: Inspecting {fig.label} ({len(fig.tiles)} high-res tile(s), {f_i}/{len(bundle.figures)})...")
         prompt = build_figure_audit_prompt(fig, bundle)
         tile_paths = [t.image_path for t in fig.tiles]
-        if model_config.backend == "zerogpu" and len(tile_paths) > 2:
+        if is_zerogpu and len(tile_paths) > 2:
             # Prefer zoomed half-tiles over full overview on ZeroGPU to maximize OCR detail within 90s
             zoomed = [t.image_path for t in fig.tiles if t.region_label != "full"]
             tile_paths = (zoomed or tile_paths)[:2]

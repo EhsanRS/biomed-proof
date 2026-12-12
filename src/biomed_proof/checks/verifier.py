@@ -71,6 +71,15 @@ def verify_and_deduplicate_findings(
         if drop_author_marked and _is_already_marked_by_author(f_copy, bundle):
             continue
 
+        # Drop LLM false-positive "should be italicized" claims on plain-text body lines
+        # (plain text does not carry PDF font italic flags; only figures/capitalization are verifiable)
+        if (
+            f_copy.verification_status not in {VerificationStatus.DETERMINISTIC, VerificationStatus.VERIFIED_API}
+            and not f_copy.figure_ref
+            and re.search(r"\b(should|must|needs?\s+to)\s+be\s+italici[sz]ed\b", f_copy.issue, re.I)
+        ):
+            continue
+
         # Already deterministically or API-verified findings still get page & docx_para_idx enriched
         if f_copy.verification_status in {VerificationStatus.DETERMINISTIC, VerificationStatus.VERIFIED_API}:
             if f_copy.line_start in line_map:
@@ -162,6 +171,21 @@ def verify_and_deduplicate_findings(
                 and abs(cand.line_start - existing.line_start) <= 1
             )
             same_fig = cand.figure_ref and existing.figure_ref and cand.figure_ref.lower() == existing.figure_ref.lower()
+            same_consistency_term = (
+                cand.category == FindingCategory.CONSISTENCY
+                and existing.category == FindingCategory.CONSISTENCY
+                and cand.exact_quote
+                and existing.exact_quote
+                and cand.exact_quote.strip().lower() == existing.exact_quote.strip().lower()
+            )
+            if same_consistency_term:
+                is_dup = True
+                # Prefer the explicit "X" should be "Y" phrasing over generic vs-count phrasing
+                if "should be" in cand.issue.lower() and "should be" not in existing.issue.lower():
+                    existing.issue = cand.issue
+                    existing.line_start = cand.line_start
+                    existing.line_end = cand.line_end
+                break
             if (same_line or same_fig) and fuzz.token_set_ratio(cand.issue.lower(), existing.issue.lower()) >= 75:
                 is_dup = True
                 # Keep higher-severity or better-verified version
