@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import unicodedata
 from typing import Any
 
 import httpx
@@ -31,6 +32,23 @@ USER_AGENT = "biomed-proof/0.1.0 (https://github.com/EhsanRS/biomed-proof)"
 
 def _clean_html(text: str) -> str:
     return re.sub(r"<[^>]+>", "", text or "").strip()
+
+
+def _fold_ascii(text: str) -> str:
+    """Fold Unicode accents/diacritics (e.g. Jaźwińska -> jazwinska) for robust author matching."""
+    nfkd = unicodedata.normalize("NFKD", text or "")
+    return "".join(ch for ch in nfkd if not unicodedata.combining(ch)).lower()
+
+
+def _expand_page_range(page_range: str) -> str:
+    """Expand PubMed abbreviated ranges like '1184-91' -> '1184-1191' so equivalent ranges match."""
+    m = re.match(r"^(\d+)[–-](\d+)$", (page_range or "").strip())
+    if not m:
+        return (page_range or "").strip()
+    start, end = m.group(1), m.group(2)
+    if len(end) < len(start):
+        end = start[: len(start) - len(end)] + end
+    return f"{start}-{end}"
 
 
 async def _query_crossref(
@@ -200,7 +218,7 @@ def _evaluate_match(
         m_auth_block = re.match(r"^(.{12,260}?)\s*\((?:19|20)\d{2}", ref.raw_text)
         if m_auth_block and len(matched_authors) >= 2 and title_score >= 0.78:
             auth_block = m_auth_block.group(1)
-            auth_low = auth_block.lower()
+            auth_low = _fold_ascii(auth_block)
             # Only verify co-authors listed explicitly (not truncated after 1st author via "et al.")
             if not re.match(r"^[^,]+,\s*[A-Z.\s]+et\s+al\.", auth_block, re.I):
                 expected_co = [
@@ -210,7 +228,7 @@ def _evaluate_match(
                 ]
                 missing_co = [
                     s for s in expected_co
-                    if s.lower() not in auth_low and fuzz.partial_ratio(s.lower(), auth_low) < 80
+                    if _fold_ascii(s) not in auth_low and fuzz.partial_ratio(_fold_ascii(s), auth_low) < 80
                 ]
                 # Require strong evidence: either >=2 expected co-authors missing or a non-et-al list missing a co-author
                 if len(missing_co) >= 2 or (missing_co and "et al" not in auth_low):
@@ -238,14 +256,20 @@ def _evaluate_match(
             f"Matched DOI ({matched_doi}) is a preprint (bioRxiv/medRxiv), but the reference entry does not list it as a preprint."
         )
 
-    # 4. Page / e-locator check (when both have explicit page ranges)
+    # 4. Page / e-locator check (when both have explicit page ranges; normalize PubMed short ranges like 1184-91)
     if matched_pages and "-" in matched_pages:
-        if matched_pages not in ref.raw_text and matched_pages.replace("-", "–") not in ref.raw_text:
-            # Check if start page matches but end/e-locator differs
+        expanded_pages = _expand_page_range(matched_pages)
+        candidates = {
+            matched_pages,
+            matched_pages.replace("-", "–"),
+            expanded_pages,
+            expanded_pages.replace("-", "–"),
+        }
+        if not any(c in ref.raw_text for c in candidates):
             start_pg = matched_pages.split("-")[0]
             if start_pg in ref.raw_text:
                 discrepancies.append(
-                    f"Page/e-locator may differ from publisher metadata ('{matched_pages}')."
+                    f"Page/e-locator may differ from publisher metadata ('{expanded_pages}')."
                 )
 
     status = "discrepancy" if discrepancies else "matched"

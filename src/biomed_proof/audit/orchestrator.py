@@ -52,23 +52,35 @@ MODEL_PRESETS: dict[str, dict[str, Any]] = {
         "supports_vision": True,
         "notes": "Recommended default for 48GB ZeroGPU (large): native BF16 (~18GB VRAM), fast early-fusion vision, 262K context.",
     },
+    "zerogpu:inkling-2-mini": {
+        "backend": "zerogpu",
+        "model_id": "thinkingmachines/Inkling-2-Mini",
+        "supports_vision": True,
+        "notes": "26.4B total / 3.4B active MoE with 1M context & native vision — fast looped transformer on 48GB ZeroGPU.",
+    },
+    "zerogpu:gemma-4-26b-a4b": {
+        "backend": "zerogpu",
+        "model_id": "google/gemma-4-26b-a4b-it",
+        "supports_vision": True,
+        "notes": "26B / 4B active MoE natively multimodal model (auto 4-bit NF4 on 48GB ZeroGPU).",
+    },
     "zerogpu:qwen3.5-27b": {
         "backend": "zerogpu",
         "model_id": "Qwen/Qwen3.5-27B",
         "supports_vision": True,
         "notes": "Larger 27B natively multimodal model (auto 4-bit NF4 on 48GB ZeroGPU).",
     },
+    "zerogpu:internvl3.5-8b": {
+        "backend": "zerogpu",
+        "model_id": "OpenGVLab/InternVL3_5-8B",
+        "supports_vision": True,
+        "notes": "Apache 2.0 VLM with Visual Resolution Router & Cascade RL for dense charts/figures.",
+    },
     "zerogpu:gemma-4-31b": {
         "backend": "zerogpu",
         "model_id": "google/gemma-4-31b-it",
         "supports_vision": True,
-        "notes": "Fits 48GB–96GB ZeroGPU; strong instruction following and native vision.",
-    },
-    "zerogpu:gemma-4-26b-a4b": {
-        "backend": "zerogpu",
-        "model_id": "google/gemma-4-26b-a4b-it",
-        "supports_vision": True,
-        "notes": "Fast MoE natively multimodal model for 48GB ZeroGPU.",
+        "notes": "31B dense natively multimodal model (auto 4-bit NF4 on 48GB ZeroGPU).",
     },
     "hf:glm-5.3-flash": {
         "backend": "hf-inference",
@@ -76,18 +88,36 @@ MODEL_PRESETS: dict[str, dict[str, Any]] = {
         "supports_vision": True,
         "notes": "320B-A18B natively multimodal MoE via Hugging Face Inference Providers.",
     },
-    "hf:glm-5.3": {
+    "hf:inkling-2-small": {
         "backend": "hf-inference",
-        "model_id": "zai-org/GLM-5.3",
-        "vision_model_id": "zai-org/GLM-5.3-Flash",
-        "supports_vision": False,
-        "notes": "753B-A40B flagship text MoE paired with GLM-5.3-Flash for figure vision passes.",
+        "model_id": "thinkingmachines/Inkling-2-Small",
+        "supports_vision": True,
+        "notes": "594B-A17B native multimodal MoE with 1M context & calibrated uncertainty.",
     },
     "hf:qwen3.5-397b": {
         "backend": "hf-inference",
         "model_id": "Qwen/Qwen3.5-397B-A17B",
         "supports_vision": True,
         "notes": "Frontier open-weight natively multimodal MoE via Hugging Face Inference Providers.",
+    },
+    "hf:qwen3-vl-235b": {
+        "backend": "hf-inference",
+        "model_id": "Qwen/Qwen3-VL-235B-A22B-Instruct",
+        "supports_vision": True,
+        "notes": "Top open VLM for dense scientific figures, multi-panel charts, and tiny gene labels.",
+    },
+    "hf:internvl3.5-241b": {
+        "backend": "hf-inference",
+        "model_id": "OpenGVLab/InternVL3_5-241B-A28B",
+        "supports_vision": True,
+        "notes": "Apache 2.0 frontier chart/document VLM with Visual Resolution Router.",
+    },
+    "hf:glm-5.3": {
+        "backend": "hf-inference",
+        "model_id": "zai-org/GLM-5.3",
+        "vision_model_id": "Qwen/Qwen3-VL-235B-A22B-Instruct",
+        "supports_vision": False,
+        "notes": "753B-A40B flagship text MoE paired with Qwen3-VL-235B for figure vision passes.",
     },
     "ollama:qwen3.5-27b": {
         "backend": "ollama",
@@ -277,22 +307,29 @@ class ZeroGPUTransformersRunner:
         if model_id in self._cache:
             return self._cache[model_id]
         import torch
-        from transformers import AutoModelForImageTextToText, AutoProcessor
+        import transformers
+        from transformers import AutoProcessor
 
         processor = AutoProcessor.from_pretrained(model_id, trust_remote_code=True)
         load_kwargs: dict[str, Any] = {
             "device_map": "auto",
             "trust_remote_code": True,
+            "low_cpu_mem_usage": True,
         }
 
         # Auto-select 4-bit NF4 quantization only when native BF16 weights would exceed ~65% of VRAM
-        # (so e.g. Qwen3.5-9B runs at full BF16 speed on 48GB ZeroGPU, while 26B-31B models fit cleanly in NF4).
+        # (so e.g. Qwen3.5-9B / InternVL3.5-8B run at full BF16 speed on 48GB ZeroGPU, while 26B-31B fit cleanly in NF4).
         use_4bit = False
         if torch.cuda.is_available():
             try:
                 vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024**3)
                 m_params = re.search(r"(\d+(?:\.\d+)?)b\b", model_id, re.I)
-                est_bf16_gb = float(m_params.group(1)) * 2.1 if m_params else 40.0
+                if m_params:
+                    est_bf16_gb = float(m_params.group(1)) * 2.1
+                elif "inkling-2-mini" in model_id.lower():
+                    est_bf16_gb = 55.0  # 26.4B total params
+                else:
+                    est_bf16_gb = 40.0
                 if est_bf16_gb > (vram_gb * 0.65):
                     use_4bit = True
             except Exception:
@@ -313,7 +350,26 @@ class ZeroGPUTransformersRunner:
         else:
             load_kwargs["torch_dtype"] = torch.bfloat16
 
-        model = AutoModelForImageTextToText.from_pretrained(model_id, **load_kwargs)
+        # Support both AutoModelForMultimodalLM (Inkling 2, newer transformers 5.x) and AutoModelForImageTextToText
+        model_cls_candidates = []
+        if "inkling" in model_id.lower() and hasattr(transformers, "AutoModelForMultimodalLM"):
+            model_cls_candidates.append(transformers.AutoModelForMultimodalLM)
+        if hasattr(transformers, "AutoModelForImageTextToText"):
+            model_cls_candidates.append(transformers.AutoModelForImageTextToText)
+        if hasattr(transformers, "AutoModelForMultimodalLM") and transformers.AutoModelForMultimodalLM not in model_cls_candidates:
+            model_cls_candidates.append(transformers.AutoModelForMultimodalLM)
+
+        last_err: Exception | None = None
+        model = None
+        for cls in model_cls_candidates:
+            try:
+                model = cls.from_pretrained(model_id, **load_kwargs)
+                break
+            except Exception as err:
+                last_err = err
+        if model is None:
+            raise last_err or RuntimeError(f"Unable to load multimodal model {model_id}")
+
         self._cache[model_id] = (processor, model)
         return processor, model
 
@@ -367,7 +423,7 @@ class ZeroGPUTransformersRunner:
 
         do_sample = self.config.temperature > 0
         gen_kwargs: dict[str, Any] = {
-            "max_new_tokens": min(self.config.max_tokens, 1024),
+            "max_new_tokens": min(self.config.max_tokens, 650),
             "do_sample": do_sample,
         }
         if do_sample:
@@ -388,7 +444,9 @@ def _chunk_section_lines(
     """Group non-reference lines by section and split oversized sections with small overlap."""
     grouped: list[tuple[str, list[str]]] = []
     for ln in bundle.lines:
-        if ln.section == "References":
+        # Skip bibliography (audited in Pass 4) and pre-article Author Queries cover sheets
+        # (extracted deterministically; feeding them into Pass 1 wastes tokens parroting AQs!)
+        if ln.section in {"References", "Author Queries"} or ln.line_no <= 0:
             continue
         formatted_tags = [ln.line_id, f"P{ln.page}"]
         if ln.inline_aq_markers:
@@ -440,13 +498,19 @@ def run_llm_passes(
         if progress_cb:
             progress_cb(msg)
 
-    t0 = time.monotonic()
+    t_start = time.monotonic()
 
-    def _elapsed() -> float:
-        return time.monotonic() - t0
+    # Pre-warm ZeroGPU model weights BEFORE splitting the per-phase inference time budget
+    # so model loading never eats the text_budget and starves Results, Methods, and Figures!
+    if hasattr(runner, "_load"):
+        runner._load()
+
+    t_infer = time.monotonic()
+    hard_deadline = (t_start + max_seconds) if max_seconds is not None else None
+    remaining_for_infer = max(12.0, (hard_deadline - t_infer)) if hard_deadline is not None else None
 
     def _out_of_budget() -> bool:
-        return max_seconds is not None and _elapsed() >= max_seconds
+        return hard_deadline is not None and time.monotonic() >= hard_deadline
 
     findings: list[Finding] = []
     is_zerogpu = model_config.backend == "zerogpu"
@@ -457,13 +521,13 @@ def run_llm_passes(
         merge_small_sections=is_zerogpu,
     )
 
-    # Reserve GPU budget across phases so Pass 1 never starves Figures or Cross-section checks
+    # Reserve post-load GPU inference time across phases so Pass 1 never starves Figures or Cross-section checks
     has_figs = bool(bundle.figures)
-    text_budget = (max_seconds * (0.48 if has_figs else 0.72)) if max_seconds is not None else None
-    fig_budget = (max_seconds * 0.84) if max_seconds is not None else None
+    text_deadline = (t_infer + remaining_for_infer * (0.48 if has_figs else 0.72)) if remaining_for_infer is not None else None
+    fig_deadline = (t_infer + remaining_for_infer * 0.84) if remaining_for_infer is not None else None
 
     for idx, (sec_name, chunk_txt) in enumerate(chunks, start=1):
-        if _out_of_budget() or (text_budget is not None and idx > 1 and _elapsed() >= text_budget):
+        if _out_of_budget() or (text_deadline is not None and idx > 1 and time.monotonic() >= text_deadline):
             break
         _log(f"Pass 1/5: Auditing text section {idx}/{len(chunks)} ({sec_name})...")
         prompt = build_section_audit_prompt(sec_name, chunk_txt, bundle)
@@ -471,7 +535,7 @@ def run_llm_passes(
         findings.extend(_parse_findings_from_json(_extract_json_payload(raw), f"section:{sec_name}"))
 
     for f_i, fig in enumerate(bundle.figures, start=1):
-        if _out_of_budget() or (fig_budget is not None and f_i > 1 and _elapsed() >= fig_budget):
+        if _out_of_budget() or (fig_deadline is not None and f_i > 1 and time.monotonic() >= fig_deadline):
             break
         _log(f"Pass 2/5: Inspecting {fig.label} ({len(fig.tiles)} high-res tile(s), {f_i}/{len(bundle.figures)})...")
         tile_paths = [t.image_path for t in fig.tiles]
