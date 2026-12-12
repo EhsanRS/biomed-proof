@@ -7,16 +7,20 @@ description: Thorough biomedical manuscript, journal proof, and grant proposal a
 
 Use this skill whenever the user provides a biomedical **PDF** or **Word (`.docx`)** manuscript, journal proof, or grant proposal and wants a thorough pre-submission or proof-stage review with exact line numbers, zoomed figure inspection, cross-section consistency checking, and optional PubMed/CrossRef reference verification.
 
-## Prerequisites
+## Prerequisites & Automatic Update Checks
 
-Ensure the open-source Python helper `biomed-proof` is installed (`biomed-proof --help`). If missing, install it from the repository or PyPI (`pip install biomed-proof`).
+Ensure the open-source Python helper `biomed-proof` is installed (`biomed-proof --help`). If missing, install it via `pip install git+https://github.com/EhsanRS/biomed-proof.git` (or `uv tool install git+https://github.com/EhsanRS/biomed-proof.git`).
+
+**Checking for updates:** `biomed-proof prepare` automatically runs a lightweight, 24-hour cached version check against GitHub (offline-safe, sends zero manuscript data; disable via `BIOMED_PROOF_NO_UPDATE_CHECK=1`).
+- If stdout prints **`Update available: biomed-proof X.Y.Z`**, briefly notify the user and offer to run `biomed-proof update` (which upgrades both the Python CLI and the installed `SKILL.md` / checklists in one command) before or after the audit.
+- If the user explicitly asks to check for or install updates, run `biomed-proof check-update` or `biomed-proof update`.
 
 ---
 
 ## Mandatory Workflow
 
 ### Step 1 — Run Deterministic Preparation & High-Res Figure Tiling
-Run `biomed-proof prepare` on the user's PDF or `.docx` file to normalize reading order (including two-column layouts), preserve existing journal proof margin line numbers (or stamp new ones), extract existing PDF annotations / Word Track Changes / Author Queries, crop 250-DPI overlapping figure tiles + PDF vector text, and generate the deterministic pre-flight index:
+Run `biomed-proof prepare` on the user's PDF or `.docx` file to normalize reading order (including two-column layouts), preserve existing journal proof margin line numbers (or stamp new ones), extract existing PDF annotations / Word Track Changes / Author Queries, crop 300-DPI overlapping figure tiles + PDF vector text, and generate the deterministic pre-flight index:
 
 ```bash
 biomed-proof prepare "<INPUT_FILE>" --out "./audit_bundle" --mode manuscript
@@ -29,7 +33,7 @@ This creates inside `./audit_bundle/`:
 - `author_marks.json` — existing PDF highlights/comments, Word Track Changes, and Author Queries (`AQ#`)
 - `preflight_index.json` — organism detection, UK/US spelling preference, abbreviation audit, sample-size ledger, consistency conflicts, and empty table columns
 - `deterministic_findings.json` — zero-hallucination deterministic findings already found
-- `figures/` — 250-DPI cropped & overlapping figure tiles (`*.png`)
+- `figures/` — 300-DPI cropped & overlapping figure tiles (`*.png`)
 - `bundle.json` — complete structured document including extracted PDF vector text inside each figure
 
 ### Step 2 — Optional Online PubMed & CrossRef Verification (Respect User Privacy!)

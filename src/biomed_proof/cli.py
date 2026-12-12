@@ -3,14 +3,21 @@
 from __future__ import annotations
 
 import json
+import os
+import re
 import shutil
+import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Optional
 
+import httpx
 import typer
 from rich.console import Console
 from rich.table import Table
+
+from biomed_proof import __version__
 
 from biomed_proof.audit.orchestrator import MODEL_PRESETS, run_full_audit
 from biomed_proof.audit.reporter import (
@@ -40,6 +47,58 @@ app = typer.Typer(
 console = Console()
 
 
+_REPO_GIT_URL = "git+https://github.com/EhsanRS/biomed-proof.git"
+_REMOTE_PYPROJECT_URL = "https://raw.githubusercontent.com/EhsanRS/biomed-proof/main/pyproject.toml"
+_UPDATE_CACHE_TTL_SECONDS = 24 * 3600
+
+
+def _parse_version_tuple(v: str) -> tuple[int, ...]:
+    nums = [int(x) for x in re.findall(r"\d+", v or "")]
+    return tuple(nums) if nums else (0,)
+
+
+def _check_latest_version(force: bool = False) -> str | None:
+    """Return latest GitHub version string if reachable (24h cached, offline-safe, metadata-only)."""
+    if not force and os.environ.get("BIOMED_PROOF_NO_UPDATE_CHECK", "").strip() in {"1", "true", "yes"}:
+        return None
+    cache_path = Path.home() / ".cache" / "biomed-proof" / "version_check.json"
+    now = time.time()
+    if not force and cache_path.exists():
+        try:
+            cached = json.loads(cache_path.read_text(encoding="utf-8"))
+            if now - float(cached.get("checked_at", 0)) < _UPDATE_CACHE_TTL_SECONDS:
+                return str(cached.get("latest_version") or "") or None
+        except Exception:
+            pass
+    try:
+        resp = httpx.get(_REMOTE_PYPROJECT_URL, timeout=1.5, follow_redirects=True)
+        if resp.status_code != 200:
+            return None
+        m = re.search(r'(?m)^version\s*=\s*"([^"]+)"', resp.text)
+        latest = m.group(1).strip() if m else None
+        if latest:
+            try:
+                cache_path.parent.mkdir(parents=True, exist_ok=True)
+                cache_path.write_text(
+                    json.dumps({"checked_at": now, "latest_version": latest}),
+                    encoding="utf-8",
+                )
+            except Exception:
+                pass
+        return latest
+    except Exception:
+        return None
+
+
+def _maybe_notify_update() -> None:
+    latest = _check_latest_version(force=False)
+    if latest and _parse_version_tuple(latest) > _parse_version_tuple(__version__):
+        console.print(
+            f"[yellow]Update available:[/yellow] biomed-proof [bold]{latest}[/bold] "
+            f"(installed: {__version__}). Run [cyan]biomed-proof update[/cyan] to upgrade CLI & agent skill."
+        )
+
+
 def _locate_bundled_skill_dir() -> Path:
     """Locate the packaged `skill/` folder (works in editable repo installs and wheel installs)."""
     # 1. Editable / repo checkout: <repo>/skill
@@ -64,6 +123,7 @@ def cmd_prepare(
     stamp_pdf: bool = typer.Option(True, "--stamp-pdf/--no-stamp-pdf", help="Generate line_numbered.pdf reference."),
 ) -> None:
     """Parse PDF/DOCX, detect two-column layout & line numbers, crop high-res figure tiles, and run deterministic checks."""
+    _maybe_notify_update()
     console.print(f"[bold blue]Preparing[/bold blue] {input_file.name} ({mode.value}) -> {out_dir}")
     bundle = prepare_document(input_file, out_dir, mode=mode, dpi=dpi, stamp_pdf=stamp_pdf)
     det_findings = run_deterministic_findings(bundle)
@@ -199,6 +259,7 @@ def cmd_audit(
     export_csv_flag: bool = typer.Option(True, "--export-csv/--no-export-csv", help="Export CSV report."),
 ) -> None:
     """Run the full end-to-end automated biomedical audit using any open-source or API model."""
+    _maybe_notify_update()
     if preset:
         if preset not in MODEL_PRESETS:
             console.print(f"[red]Unknown preset '{preset}'. Run `biomed-proof list-presets`.[/red]")
@@ -305,6 +366,67 @@ def cmd_install_skill(
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copytree(src_skill, dest)
         console.print(f"[green]Installed biomed-proof skill ->[/green] {dest}")
+
+
+@app.command("check-update")
+def cmd_check_update() -> None:
+    """Check GitHub for a newer version of biomed-proof (no manuscript data is sent)."""
+    latest = _check_latest_version(force=True)
+    if not latest:
+        console.print(f"[yellow]Could not reach GitHub to check for updates (installed: {__version__}).[/yellow]")
+        raise typer.Exit(0)
+    if _parse_version_tuple(latest) > _parse_version_tuple(__version__):
+        console.print(
+            f"[yellow]Update available:[/yellow] biomed-proof [bold]{latest}[/bold] "
+            f"(installed: {__version__}). Run [cyan]biomed-proof update[/cyan] to upgrade."
+        )
+    else:
+        console.print(f"[green]Up to date:[/green] biomed-proof {__version__} (latest on GitHub: {latest}).")
+
+
+@app.command("update")
+def cmd_update(
+    refresh_skills: bool = typer.Option(
+        True,
+        "--refresh-skills/--no-refresh-skills",
+        help="Also refresh SKILL.md and checklists in any agent folders where biomed-proof is already installed.",
+    ),
+) -> None:
+    """Upgrade the biomed-proof CLI from GitHub and refresh installed agent skills."""
+    console.print(f"[bold blue]Upgrading biomed-proof[/bold blue] from {_REPO_GIT_URL} (current: {__version__})...")
+
+    exe_str = str(Path(sys.executable).resolve()).lower()
+    in_uv_tool = ("uv" in exe_str and "tools" in exe_str) and shutil.which("uv") is not None
+
+    if in_uv_tool:
+        cmd = ["uv", "tool", "install", "--force", "--reinstall", _REPO_GIT_URL]
+    else:
+        cmd = [sys.executable, "-m", "pip", "install", "--upgrade", "--force-reinstall", _REPO_GIT_URL]
+
+    proc = subprocess.run(cmd)
+    if proc.returncode != 0:
+        console.print("[red]Package upgrade failed.[/red] Try running manually: pip install -U " + _REPO_GIT_URL)
+        raise typer.Exit(proc.returncode)
+
+    if refresh_skills:
+        home = Path.home()
+        targets_map = {
+            "claude": home / ".claude" / "skills" / "biomed-proof",
+            "gemini": home / ".gemini" / "skills" / "biomed-proof",
+            "antigravity": home / ".gemini" / "antigravity" / "skills" / "biomed-proof",
+            "codex": home / ".codex" / "skills" / "biomed-proof",
+        }
+        installed_targets = [name for name, path in targets_map.items() if path.exists()]
+        if not installed_targets:
+            installed_targets = ["all"]
+        cli_bin = shutil.which("biomed-proof")
+        for t in installed_targets:
+            if cli_bin:
+                subprocess.run([cli_bin, "install-skill", "--target", t], check=False)
+            else:
+                subprocess.run([sys.executable, "-m", "biomed_proof.cli", "install-skill", "--target", t], check=False)
+
+    console.print("[bold green]biomed-proof CLI and agent skill(s) updated successfully.[/bold green]")
 
 
 if __name__ == "__main__":

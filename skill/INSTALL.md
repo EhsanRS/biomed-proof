@@ -48,5 +48,14 @@ This copies `SKILL.md` and the domain checklists (`references/biomedical_checkli
 Once installed, whenever the user asks to proofread or audit a biomedical `.pdf` or `.docx` manuscript, journal proof, or grant proposal:
 1. Run `biomed-proof prepare "<FILE>" --out ./audit_bundle --mode manuscript|proof|grant`
 2. Optionally run `biomed-proof verify-refs ./audit_bundle` (metadata-only CrossRef & PubMed verification)
-3. Follow `SKILL.md` to inspect `numbered_text.txt`, `author_marks.json`, `preflight_index.json`, and all 250-DPI cropped figure tiles in `./audit_bundle/figures/`
+3. Follow `SKILL.md` to inspect `numbered_text.txt`, `author_marks.json`, `preflight_index.json`, and all 300-DPI cropped figure tiles in `./audit_bundle/figures/`
 4. Save findings to `agent_findings.json` and run `biomed-proof verify-report ./audit_bundle agent_findings.json --export-pdf --export-docx --export-csv` to ground quotes/line numbers and export `<name>_annotated.pdf` (native PDF highlights & comments for journal proofs), `<name>_annotated.docx` (native Word margin comments), `line_numbered.pdf`, `audit_report.md`, and `audit_report.csv`.
+
+## Step 4 — Staying Up to Date
+
+`biomed-proof prepare` runs a lightweight 24-hour cached version check against GitHub (offline-safe, sends zero manuscript data; opt out with `BIOMED_PROOF_NO_UPDATE_CHECK=1`). Whenever a newer release is available, update both the CLI and installed agent skill files in one command:
+
+```bash
+biomed-proof check-update
+biomed-proof update
+```

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "biomed-proof"
-version = "0.1.0"
+version = "0.2.0"
 description = "Open-source biomedical manuscript, journal proof, and grant proposal auditor with two-column line numbering, high-res figure tiling, PubMed/CrossRef verification, and native Word margin comments."
 readme = "README.md"
 license = { text = "MIT" }
