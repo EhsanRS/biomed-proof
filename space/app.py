@@ -571,17 +571,17 @@ body, .gradio-container {
 }
 .bp-empty-subhead {
   font-family: 'Newsreader', Georgia, serif;
-  font-size: 1.06rem;
+  font-size: 1.04rem;
   line-height: 1.3;
   font-weight: 500;
   color: var(--ink);
-  margin: 22px 0 8px 0;
+  margin: 20px 0 8px 0;
   padding-top: 14px;
   border-top: 1px solid var(--rule);
 }
 .bp-empty-lead {
-  font-size: 0.88rem;
-  line-height: 1.62;
+  font-size: 0.85rem;
+  line-height: 1.55;
   color: var(--ink-soft);
   margin: 0 0 14px 0;
 }
@@ -590,34 +590,61 @@ body, .gradio-container {
   text-decoration: underline;
   text-underline-offset: 2px;
 }
-.bp-steps {
-  margin: 0 0 16px 0;
-  padding-left: 20px;
-  font-size: 0.86rem;
-  line-height: 1.6;
-  color: var(--ink-soft);
+.bp-flow {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin: 0 0 10px 0;
 }
-.bp-steps li {
-  margin-bottom: 6px;
-}
-.bp-steps li strong {
-  color: var(--ink);
-  font-weight: 500;
-}
-.bp-privacy-callout {
-  margin: 14px 0 0 0;
-  padding: 10px 13px;
+.bp-step-card {
+  position: relative;
+  padding: 12px 13px;
   border: 1px solid var(--rule);
-  border-left: 3px solid var(--ink);
-  border-radius: 4px;
+  border-radius: 6px;
   background: var(--paper);
-  font-size: 0.82rem;
-  line-height: 1.55;
+}
+.bp-step-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  background: var(--ink);
+  color: #ffffff;
+  font-family: 'IBM Plex Mono', ui-monospace, monospace;
+  font-size: 0.7rem;
+  font-weight: 500;
+  margin-bottom: 8px;
+}
+.bp-step-title {
+  display: block;
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--ink);
+  margin-bottom: 4px;
+}
+.bp-step-desc {
+  margin: 0;
+  font-size: 0.78rem;
+  line-height: 1.48;
   color: var(--ink-soft);
 }
-.bp-privacy-callout strong {
+.bp-step-desc a {
   color: var(--ink);
-  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.bp-privacy-footnote {
+  margin: 12px 0 0 0;
+  font-size: 0.77rem;
+  line-height: 1.5;
+  color: var(--ink-faint);
+}
+.bp-privacy-footnote a {
+  color: var(--ink-soft);
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 .bp-checklist {
   list-style: none;
@@ -742,6 +769,9 @@ body, .gradio-container {
   .bp-checklist li {
     grid-template-columns: minmax(0, 1fr);
   }
+  .bp-flow {
+    grid-template-columns: minmax(0, 1fr);
+  }
   .bp-sheet [role="tablist"] {
     gap: 18px !important;
   }
@@ -792,33 +822,38 @@ MASTHEAD_HTML = """
 
 EMPTY_SHEET_HTML = """
 <div class="bp-empty-state">
-  <h2 class="bp-empty-title">Sign in &amp; run an open-source audit</h2>
+  <h2 class="bp-empty-title">How to run an open-source audit</h2>
   <p class="bp-empty-lead">
-    <strong>What is Hugging Face?</strong> Hugging Face is the open-source hub for scientific AI &mdash; similar to GitHub, but for open-weight models and research tools rather than proprietary closed labs. Signing in connects this Space to your own Hugging Face account so you can run frontier open-weight models (default: <code>thinkingmachines/Inkling-2-Small</code>) with zero markup.
+    <strong>Hugging Face</strong> is the open-source hub for scientific AI (like GitHub for open-weight models, not a closed lab). A free account includes monthly inference credits &mdash; no paid plan needed.
   </p>
-  <ol class="bp-steps">
-    <li><strong>Sign in (recommended for full depth):</strong> Create a free or Pro account at <a href="https://huggingface.co/join" target="_blank" rel="noopener">huggingface.co</a>, then click <strong>Sign in with Hugging Face</strong> on the left. Free accounts include monthly Inference Provider credits; Pro accounts get higher allowances and priority GPU access.</li>
-    <li><strong>Upload your document:</strong> Drop a <code>.pdf</code> or Word <code>.docx</code> manuscript, journal proof, or grant proposal, select the document type, and optionally check <strong>Verify references on PubMed &amp; CrossRef</strong>.</li>
-    <li><strong>Run Audit &amp; download:</strong> Click <strong>Run Audit</strong> to inspect two-column line numbers, 300-DPI cropped figure panels, cross-section consistency, and citations &mdash; and download an annotated <code>.pdf</code> (highlights &amp; comments), annotated <code>.docx</code> (Word margin comments), line-numbered PDF, Markdown, and CSV.</li>
-  </ol>
-  <p class="bp-empty-lead">
-    <em>No Hugging Face account?</em> Switch <strong>How should this document be reviewed?</strong> on the left to <strong>Private on-Space</strong> (quick on-Space GPU check, no login needed) or <strong>Quick checks only (no AI)</strong>.
-  </p>
-
-  <h3 class="bp-empty-subhead">Privacy &amp; confidentiality &mdash; where does your manuscript go?</h3>
-  <p class="bp-empty-lead">
-    Every line of <strong>biomed-proof</strong> is MIT open source (<a href="https://github.com/EhsanRS/biomed-proof" target="_blank" rel="noopener">github.com/EhsanRS/biomed-proof</a>). This app stores no database of uploads, runs no analytics, and never trains any model on your work. Choose the review mode that matches your lab&rsquo;s confidentiality policy:
-  </p>
-  <ul class="bp-checklist">
-    <li><strong>Local / lab server<br>(air-gapped)</strong><span><strong>Highest confidentiality.</strong> Run locally via Ollama or vLLM (see <em>CLI &amp; Skill</em> tab or choose <em>Custom / local lab server</em>). Zero bytes leave your workstation or institutional cluster &mdash; recommended for embargoed, clinical/IRB, or patent-pending work.</span></li>
-    <li><strong>Quick checks only<br>(no AI)</strong><span><strong>No external AI calls.</strong> Your file is parsed in ephemeral temporary memory inside this Space container only and discarded after the run. Runs deterministic checks (reagents, tables, consistency, line numbers, AQs).</span></li>
-    <li><strong>Private on-Space<br>(ZeroGPU)</strong><span><strong>Strictly on this Space, no sign-in.</strong> Runs an open-weight model directly on this Space&rsquo;s ephemeral GPU container. Your file is never sent to Claude, ChatGPT, Gemini, or any external AI API. Note: shared ZeroGPU slices are capped at 90s, so this mode is best for rapid confidential checks.</span></li>
-    <li><strong>Deep review<br>(Sign in with HF)</strong><span><strong>Best accuracy &amp; figure depth (standard).</strong> Routes open-weight models (default <code>thinkingmachines/Inkling-2-Small</code>) through Hugging Face Inference Providers under your own account &mdash; never proprietary closed labs, and under zero-training API inference terms. Because extracted text and figure tiles transit an inference provider, use <em>Local</em> or <em>Private on-Space</em> for strictly embargoed or sensitive manuscripts.</span></li>
-    <li><strong>PubMed &amp; CrossRef<br>(off by default)</strong><span><strong>Metadata only.</strong> When toggled on, only parsed reference citations (titles, authors, DOIs) are queried against NCBI PubMed and CrossRef. Unpublished manuscript prose, numbers, and figures are never sent.</span></li>
-  </ul>
-  <div class="bp-privacy-callout">
-    <strong>Temporary files &amp; model substitution:</strong> Uploaded files live only in an isolated temporary directory for the duration of your browser session. You can swap in any open-weight model ID or your institution&rsquo;s own vLLM/Ollama endpoint directly in <strong>Advanced settings</strong> on the left.
+  <div class="bp-flow">
+    <div class="bp-step-card">
+      <span class="bp-step-num">1</span>
+      <span class="bp-step-title">Sign in (free)</span>
+      <p class="bp-step-desc">Create a free account at <a href="https://huggingface.co/join" target="_blank" rel="noopener">huggingface.co</a> and click <strong>Sign in with Hugging Face</strong> on the left.</p>
+    </div>
+    <div class="bp-step-card">
+      <span class="bp-step-num">2</span>
+      <span class="bp-step-title">Upload PDF or Word</span>
+      <p class="bp-step-desc">Drop a manuscript, proof, or grant. Prefer no login? Pick <em>Private on-Space</em> or <em>Quick checks</em>.</p>
+    </div>
+    <div class="bp-step-card">
+      <span class="bp-step-num">3</span>
+      <span class="bp-step-title">Run &amp; download</span>
+      <p class="bp-step-desc">Audits text, 300-DPI figure tiles &amp; citations; exports annotated PDF &amp; Word comments.</p>
+    </div>
   </div>
+
+  <h3 class="bp-empty-subhead">Privacy &amp; confidentiality</h3>
+  <ul class="bp-checklist">
+    <li><strong>Local / lab server</strong><span><strong>Air-gapped (highest privacy).</strong> Run locally via Ollama/vLLM &mdash; zero bytes leave your machine. Best for embargoed, clinical/IRB, or patent-pending work.</span></li>
+    <li><strong>Quick checks / Private on-Space</strong><span><strong>Stays inside this Space, no login.</strong> Processed in ephemeral container memory and discarded after the run; never sent to Claude, ChatGPT, Gemini, or external AI APIs (90s GPU cap).</span></li>
+    <li><strong>Deep review (Sign in with HF)</strong><span><strong>Best depth (standard).</strong> Routes open-weight <code>Inkling-2-Small</code> via HF Inference Providers under your free account (zero-training API terms, no closed labs). Use Local or Private mode for strictly embargoed work.</span></li>
+    <li><strong>PubMed &amp; CrossRef (off by default)</strong><span><strong>Metadata only.</strong> Sends only parsed reference citations (authors, titles, DOIs) &mdash; never manuscript prose or figures.</span></li>
+  </ul>
+  <p class="bp-privacy-footnote">
+    100% MIT open source (<a href="https://github.com/EhsanRS/biomed-proof" target="_blank" rel="noopener">github.com/EhsanRS/biomed-proof</a>) &middot; Temporary session files only &middot; No database, no tracking, no model training.
+  </p>
 </div>
 """
 
