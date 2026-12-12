@@ -24,7 +24,14 @@ if _SRC_DIR.exists() and str(_SRC_DIR) not in sys.path:
 
 import gradio as gr
 
-from biomed_proof.audit.orchestrator import ZeroGPUTransformersRunner, run_full_audit
+from biomed_proof.audit.orchestrator import (
+    ZeroGPUTransformersRunner,
+    finalize_audit_report,
+    run_full_audit,
+    run_llm_passes,
+)
+from biomed_proof.checks.citations_api import verify_references_online
+from biomed_proof.checks.deterministic import run_deterministic_findings
 from biomed_proof.audit.reporter import (
     export_annotated_docx,
     export_annotated_pdf,
@@ -43,52 +50,88 @@ _OAUTH_ENABLED = bool(
 try:
     import spaces  # type: ignore
 
-    _gpu_sig = inspect.signature(spaces.GPU).parameters
-    if "size" in _gpu_sig:
-        gpu_audit_decorator = spaces.GPU(duration=180, size="xlarge")
-    else:
-        gpu_audit_decorator = spaces.GPU(duration=180)
+    # Default ZeroGPU `large` (48GB VRAM, 1x quota) with duration=120s stays well within
+    # Hugging Face's per-call cap (whereas `size="xlarge"` applies a 2x quota multiplier).
+    gpu_audit_decorator = spaces.GPU(duration=120)
 except Exception:
     def gpu_audit_decorator(fn):  # type: ignore
         return fn
 
 
 @gpu_audit_decorator
-def _run_zerogpu_audit(
+def _run_zerogpu_vlm_passes(
     bundle_json: str,
+    citation_verifications_json: str,
     model_id: str,
-    verify_refs: bool,
 ) -> str:
-    """Run all VLM passes inside one ZeroGPU session so weights load once instead of per-pass."""
-    from biomed_proof.models import DocumentBundle
+    """Run ONLY GPU VLM passes inside one 120s ZeroGPU session (all CPU/network work happens outside)."""
+    import json
+    from biomed_proof.models import CitationVerification, DocumentBundle
 
     bundle = DocumentBundle.model_validate_json(bundle_json)
+    cit_verifs = [CitationVerification.model_validate(c) for c in json.loads(citation_verifications_json)]
     cfg = ModelConfig(backend="zerogpu", model_id=model_id, supports_vision=True)
     runner = ZeroGPUTransformersRunner(cfg)
-    report = run_full_audit(
+    llm_findings = run_llm_passes(
         bundle,
-        model_config=cfg,
-        verify_citations_online=verify_refs,
-        custom_runner=runner,
+        cfg,
+        cit_verifs,
+        runner,
+        max_seconds=102.0,
     )
-    return report.model_dump_json()
+    return json.dumps([f.model_dump(mode="json") for f in llm_findings])
 
 
 class ZeroGPUSpaceRunner:
-    """ZeroGPU session wrapper (loads model once per audit on ZeroGPU)."""
+    """ZeroGPU session wrapper: keeps weight downloads, Pass 0, CrossRef/PubMed, and Pass 5 on CPU."""
 
     def __init__(self, config: ModelConfig) -> None:
         self.config = config
 
-    def run(self, bundle_json: str, verify_refs: bool) -> AuditReport:
-        raw = _run_zerogpu_audit(bundle_json, self.config.model_id, verify_refs)
-        return AuditReport.model_validate_json(raw)
+    def run(self, bundle: Any, verify_refs: bool, progress_cb: Any = None) -> AuditReport:
+        import json
+        from biomed_proof.models import Finding
+
+        if progress_cb:
+            progress_cb(0.22, desc="Running rule-based checks & reference verification on CPU...")
+        all_findings = run_deterministic_findings(bundle)
+        citation_verifications = []
+        if verify_refs and bundle.references:
+            citation_verifications, api_findings = verify_references_online(bundle.references, max_refs=60)
+            all_findings.extend(api_findings)
+
+        # Pre-download model weights to local disk on CPU so ZeroGPU quota is never spent downloading
+        if progress_cb:
+            progress_cb(0.32, desc=f"Ensuring open-source model weights are cached ({self.config.model_id})...")
+        try:
+            from huggingface_hub import snapshot_download
+
+            snapshot_download(repo_id=self.config.model_id)
+        except Exception:
+            pass
+
+        if progress_cb:
+            progress_cb(0.45, desc=f"Running private on-Space GPU review ({self.config.model_id})...")
+        cit_json = json.dumps([c.model_dump(mode="json") for c in citation_verifications])
+        raw_llm = _run_zerogpu_vlm_passes(bundle.model_dump_json(), cit_json, self.config.model_id)
+        all_findings.extend(Finding.model_validate(item) for item in json.loads(raw_llm))
+
+        if progress_cb:
+            progress_cb(0.84, desc="Grounding line numbers & filtering existing author marks...")
+        return finalize_audit_report(
+            bundle,
+            self.config,
+            all_findings,
+            citation_verifications,
+            verify_citations_online=verify_refs,
+        )
 
 
 ZEROGPU_MODELS = [
+    "Qwen/Qwen3.5-9B",
     "Qwen/Qwen3.5-27B",
-    "google/gemma-4-31b-it",
     "google/gemma-4-26b-a4b-it",
+    "google/gemma-4-31b-it",
 ]
 
 HF_INFERENCE_MODELS = [
@@ -844,8 +887,7 @@ def _run_audit_core(
 
     if backend_choice == BACKEND_CHOICES[0]:
         cfg = ModelConfig(backend="zerogpu", model_id=model_id, supports_vision=True)
-        progress(0.28, desc=f"Running private on-Space review ({model_id})...")
-        report = ZeroGPUSpaceRunner(cfg).run(bundle.model_dump_json(), verify_refs)
+        report = ZeroGPUSpaceRunner(cfg).run(bundle, verify_refs, progress_cb=progress)
     elif backend_choice == BACKEND_CHOICES[1]:
         token = (oauth_token.token if oauth_token else None) or os.environ.get("HF_TOKEN")
         if not token:

@@ -17,6 +17,7 @@ import base64
 import json
 import os
 import re
+import time
 from pathlib import Path
 from typing import Any, Callable
 
@@ -45,11 +46,17 @@ from biomed_proof.models import (
 
 # Default presets users can pick or freely override with any model ID
 MODEL_PRESETS: dict[str, dict[str, Any]] = {
+    "zerogpu:qwen3.5-9b": {
+        "backend": "zerogpu",
+        "model_id": "Qwen/Qwen3.5-9B",
+        "supports_vision": True,
+        "notes": "Recommended default for 48GB ZeroGPU (large): native BF16 (~18GB VRAM), fast early-fusion vision, 262K context.",
+    },
     "zerogpu:qwen3.5-27b": {
         "backend": "zerogpu",
         "model_id": "Qwen/Qwen3.5-27B",
         "supports_vision": True,
-        "notes": "Fits 48GB ZeroGPU (large) or 96GB (xlarge); natively multimodal with 262K context.",
+        "notes": "Larger 27B natively multimodal model (auto 4-bit NF4 on 48GB ZeroGPU).",
     },
     "zerogpu:gemma-4-31b": {
         "backend": "zerogpu",
@@ -269,13 +276,15 @@ class ZeroGPUTransformersRunner:
             "trust_remote_code": True,
         }
 
-        # Auto-select 4-bit NF4 quantization on <=64GB GPUs (e.g., 48GB ZeroGPU large slice)
-        # so 27B-31B multimodal models fit comfortably with generous KV cache for 250-DPI figure tiles.
+        # Auto-select 4-bit NF4 quantization only when native BF16 weights would exceed ~65% of VRAM
+        # (so e.g. Qwen3.5-9B runs at full BF16 speed on 48GB ZeroGPU, while 26B-31B models fit cleanly in NF4).
         use_4bit = False
         if torch.cuda.is_available():
             try:
                 vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024**3)
-                if vram_gb < 64.0:
+                m_params = re.search(r"(\d+(?:\.\d+)?)b\b", model_id, re.I)
+                est_bf16_gb = float(m_params.group(1)) * 2.1 if m_params else 40.0
+                if est_bf16_gb > (vram_gb * 0.65):
                     use_4bit = True
             except Exception:
                 use_4bit = True
@@ -304,7 +313,12 @@ class ZeroGPUTransformersRunner:
         import torch
 
         processor, model = self._load()
-        images = [Image.open(p).convert("RGB") for p in (image_paths or [])[:4] if Path(p).exists()]
+        images: list[Any] = []
+        for p in (image_paths or [])[:4]:
+            if Path(p).exists():
+                im = Image.open(p).convert("RGB")
+                im.thumbnail((1280, 1280))
+                images.append(im)
 
         content: list[dict[str, Any]] = [{"type": "image"} for _ in images]
         content.append({"type": "text", "text": prompt})
@@ -312,7 +326,19 @@ class ZeroGPUTransformersRunner:
             {"role": "system", "content": SYSTEM_AUDITOR},
             {"role": "user", "content": content if images else prompt},
         ]
-        rendered = processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+        try:
+            rendered = processor.apply_chat_template(
+                messages,
+                tokenize=False,
+                add_generation_prompt=True,
+                enable_thinking=False,
+            )
+        except TypeError:
+            rendered = processor.apply_chat_template(
+                messages,
+                tokenize=False,
+                add_generation_prompt=True,
+            )
         inputs = processor(
             text=[rendered],
             images=images if images else None,
@@ -320,13 +346,16 @@ class ZeroGPUTransformersRunner:
             padding=True,
         ).to(model.device)
 
+        do_sample = self.config.temperature > 0
+        gen_kwargs: dict[str, Any] = {
+            "max_new_tokens": min(self.config.max_tokens, 2048),
+            "do_sample": do_sample,
+        }
+        if do_sample:
+            gen_kwargs["temperature"] = self.config.temperature
+
         with torch.inference_mode():
-            out_ids = model.generate(
-                **inputs,
-                max_new_tokens=self.config.max_tokens,
-                do_sample=self.config.temperature > 0,
-                temperature=max(self.config.temperature, 1e-4),
-            )
+            out_ids = model.generate(**inputs, **gen_kwargs)
         gen_ids = out_ids[:, inputs["input_ids"].shape[1] :]
         return processor.batch_decode(gen_ids, skip_special_tokens=True)[0]
 
@@ -360,6 +389,103 @@ def _chunk_section_lines(bundle: DocumentBundle, max_lines_per_chunk: int = 160)
                 chunks.append((f"{sec_name} (part {part})", "\n".join(sub)))
                 part += 1
     return chunks
+
+
+def run_llm_passes(
+    bundle: DocumentBundle,
+    model_config: ModelConfig,
+    citation_verifications: list[CitationVerification],
+    runner: Any,
+    progress_cb: Callable[[str], None] | None = None,
+    max_seconds: float | None = None,
+) -> list[Finding]:
+    """Run Passes 1-4 (text sections, figure tiles, cross-section, citation semantics) on the LLM/VLM."""
+    def _log(msg: str) -> None:
+        if progress_cb:
+            progress_cb(msg)
+
+    t0 = time.monotonic()
+
+    def _out_of_budget() -> bool:
+        return max_seconds is not None and (time.monotonic() - t0) >= max_seconds
+
+    findings: list[Finding] = []
+    # Use larger section chunks on ZeroGPU so 20+ page papers finish well inside the GPU duration cap
+    chunk_limit = 420 if model_config.backend == "zerogpu" else 160
+    chunks = _chunk_section_lines(bundle, max_lines_per_chunk=chunk_limit)
+
+    for idx, (sec_name, chunk_txt) in enumerate(chunks, start=1):
+        if _out_of_budget():
+            break
+        _log(f"Pass 1/5: Auditing text section {idx}/{len(chunks)} ({sec_name})...")
+        prompt = build_section_audit_prompt(sec_name, chunk_txt, bundle)
+        raw = runner.generate(prompt)
+        findings.extend(_parse_findings_from_json(_extract_json_payload(raw), f"section:{sec_name}"))
+
+    for f_i, fig in enumerate(bundle.figures, start=1):
+        if _out_of_budget():
+            break
+        _log(f"Pass 2/5: Inspecting {fig.label} ({len(fig.tiles)} high-res tile(s), {f_i}/{len(bundle.figures)})...")
+        prompt = build_figure_audit_prompt(fig, bundle)
+        tile_paths = [t.image_path for t in fig.tiles]
+        raw = runner.generate(prompt, image_paths=tile_paths)
+        findings.extend(_parse_findings_from_json(_extract_json_payload(raw), f"figure:{fig.label}"))
+
+    if not _out_of_budget():
+        _log("Pass 3/5: Cross-checking Abstract, Results, Methods, Tables, and biological claims...")
+        raw_cross = runner.generate(build_cross_section_prompt(bundle))
+        findings.extend(_parse_findings_from_json(_extract_json_payload(raw_cross), "cross_section"))
+
+    if bundle.references and not _out_of_budget():
+        _log("Pass 4/5: Checking in-text citations against reference titles and metadata...")
+        raw_cit = runner.generate(build_citation_semantic_prompt(bundle, citation_verifications))
+        findings.extend(_parse_findings_from_json(_extract_json_payload(raw_cit), "citation_semantic"))
+
+    return findings
+
+
+def finalize_audit_report(
+    bundle: DocumentBundle,
+    model_config: ModelConfig,
+    all_findings: list[Finding],
+    citation_verifications: list[CitationVerification],
+    verify_citations_online: bool = False,
+) -> AuditReport:
+    """Run Pass 5 (anti-hallucination quote/line grounding & dedup) and assemble the AuditReport."""
+    verified_findings = verify_and_deduplicate_findings(all_findings, bundle, drop_author_marked=True)
+
+    counts_by_cat: dict[str, int] = {}
+    for f in verified_findings:
+        counts_by_cat[f.category.value] = counts_by_cat.get(f.category.value, 0) + 1
+
+    summary = (
+        f"Audited {bundle.page_count} page(s), {len(bundle.lines)} reading-order lines, "
+        f"and {len(bundle.figures)} figure(s) ({sum(len(f.tiles) for f in bundle.figures)} zoomed tile(s)). "
+        f"Skipped {len(bundle.author_marks)} existing author mark(s). "
+        f"Reported {len(verified_findings)} finding(s)."
+    )
+
+    return AuditReport(
+        source_file=Path(bundle.source_path).name,
+        mode=bundle.mode,
+        model_used=model_config.model_id if model_config.backend != "none" else "deterministic-only",
+        backend_used=model_config.backend,
+        online_ref_check_enabled=verify_citations_online,
+        has_existing_line_numbers=bundle.has_existing_line_numbers,
+        summary=summary,
+        findings=verified_findings,
+        citation_verifications=citation_verifications,
+        stats={
+            "pages": bundle.page_count,
+            "lines": len(bundle.lines),
+            "figures": len(bundle.figures),
+            "figure_tiles": sum(len(f.tiles) for f in bundle.figures),
+            "author_marks_skipped": len(bundle.author_marks),
+            "references_parsed": len(bundle.references),
+            "references_verified_online": len(citation_verifications),
+            "counts_by_category": counts_by_cat,
+        },
+    )
 
 
 def run_full_audit(
@@ -399,66 +525,22 @@ def run_full_audit(
             runner = OpenAICompatRunner(model_config)
 
     if runner is not None:
-        # Pass 1: Section-by-section deep copyediting & methods rigor
-        chunks = _chunk_section_lines(bundle)
-        for idx, (sec_name, chunk_txt) in enumerate(chunks, start=1):
-            _log(f"Pass 1/5: Auditing text section {idx}/{len(chunks)} ({sec_name})...")
-            prompt = build_section_audit_prompt(sec_name, chunk_txt, bundle)
-            raw = runner.generate(prompt)
-            all_findings.extend(_parse_findings_from_json(_extract_json_payload(raw), f"section:{sec_name}"))
-
-        # Pass 2: Multimodal per-figure audit (zoomed PNG tiles + vector text + legend + citing text)
-        for f_i, fig in enumerate(bundle.figures, start=1):
-            _log(f"Pass 2/5: Inspecting {fig.label} ({len(fig.tiles)} high-res tile(s), {f_i}/{len(bundle.figures)})...")
-            prompt = build_figure_audit_prompt(fig, bundle)
-            tile_paths = [t.image_path for t in fig.tiles]
-            raw = runner.generate(prompt, image_paths=tile_paths)
-            all_findings.extend(_parse_findings_from_json(_extract_json_payload(raw), f"figure:{fig.label}"))
-
-        # Pass 3: Cross-section scientific consistency audit
-        _log("Pass 3/5: Cross-checking Abstract, Results, Methods, Tables, and biological claims...")
-        raw_cross = runner.generate(build_cross_section_prompt(bundle))
-        all_findings.extend(_parse_findings_from_json(_extract_json_payload(raw_cross), "cross_section"))
-
-        # Pass 4: Semantic citation & reference-list accuracy audit
-        if bundle.references:
-            _log("Pass 4/5: Checking in-text citations against reference titles and metadata...")
-            raw_cit = runner.generate(build_citation_semantic_prompt(bundle, citation_verifications))
-            all_findings.extend(_parse_findings_from_json(_extract_json_payload(raw_cit), "citation_semantic"))
+        all_findings.extend(
+            run_llm_passes(
+                bundle,
+                model_config,
+                citation_verifications,
+                runner,
+                progress_cb=progress_cb,
+            )
+        )
 
     # Pass 5: Anti-hallucination quote/line verification & deduplication
     _log("Pass 5/5: Grounding line numbers, filtering author-marked edits, and deduplicating...")
-    verified_findings = verify_and_deduplicate_findings(all_findings, bundle, drop_author_marked=True)
-
-    counts_by_cat: dict[str, int] = {}
-    for f in verified_findings:
-        counts_by_cat[f.category.value] = counts_by_cat.get(f.category.value, 0) + 1
-
-    summary = (
-        f"Audited {bundle.page_count} page(s), {len(bundle.lines)} reading-order lines, "
-        f"and {len(bundle.figures)} figure(s) ({sum(len(f.tiles) for f in bundle.figures)} zoomed tile(s)). "
-        f"Skipped {len(bundle.author_marks)} existing author mark(s). "
-        f"Reported {len(verified_findings)} finding(s)."
-    )
-
-    return AuditReport(
-        source_file=Path(bundle.source_path).name,
-        mode=bundle.mode,
-        model_used=model_config.model_id if model_config.backend != "none" else "deterministic-only",
-        backend_used=model_config.backend,
-        online_ref_check_enabled=verify_citations_online,
-        has_existing_line_numbers=bundle.has_existing_line_numbers,
-        summary=summary,
-        findings=verified_findings,
-        citation_verifications=citation_verifications,
-        stats={
-            "pages": bundle.page_count,
-            "lines": len(bundle.lines),
-            "figures": len(bundle.figures),
-            "figure_tiles": sum(len(f.tiles) for f in bundle.figures),
-            "author_marks_skipped": len(bundle.author_marks),
-            "references_parsed": len(bundle.references),
-            "references_verified_online": len(citation_verifications),
-            "counts_by_category": counts_by_cat,
-        },
+    return finalize_audit_report(
+        bundle,
+        model_config,
+        all_findings,
+        citation_verifications,
+        verify_citations_online=verify_citations_online,
     )
