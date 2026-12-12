@@ -844,23 +844,18 @@ EMPTY_SHEET_HTML = """
     </div>
   </div>
 
-  <h3 class="bp-empty-subhead">What Biomed Proof checks</h3>
-  <ul class="bp-checklist">
-    <li><strong>Layout &amp; line numbers</strong><span>Detects single- and two-column pages, preserves existing proof margin numbers (or stamps <code>line_numbered.pdf</code>), and skips existing author marks.</span></li>
-    <li><strong>Figures at 300 DPI</strong><span>Splits dense multi-panel figures into zoomed tiles, links cross-page legends, and cross-checks panel labels, gene names, and keys against text and Methods.</span></li>
-    <li><strong>Cross-section &amp; citations</strong><span>Finds biological contradictions, mismatched sample sizes, wrong citations, empty table columns, and unanswered author queries (plus optional PubMed &amp; CrossRef lookup).</span></li>
-    <li><strong>Annotated PDF &amp; Word</strong><span>Downloads an annotated <code>.pdf</code> with color-coded highlights &amp; proof comments, an annotated <code>.docx</code> with Word margin comments, line-numbered PDF, Markdown, and CSV.</span></li>
-  </ul>
-
   <h3 class="bp-empty-subhead">Privacy &amp; confidentiality</h3>
+  <p class="bp-empty-lead">
+    Every line of <strong>biomed-proof</strong> is MIT open source (<a href="https://github.com/EhsanRS/biomed-proof" target="_blank" rel="noopener">github.com/EhsanRS/biomed-proof</a>). This app stores no database of uploads, runs no analytics, and never trains any model on your work. If you need a 100% offline guarantee, run it on a local or lab server &mdash; this requires a powerful computer or lab GPU workstation. For more information, read our <a href="https://github.com/EhsanRS/biomed-proof/blob/main/docs/LOCAL_SETUP.md" target="_blank" rel="noopener">Local &amp; Lab Setup Guide</a>.
+  </p>
+  <p class="bp-empty-lead">In this app, we have two routes for AI review (plus instant rule-based <em>Quick checks</em> with no AI):</p>
   <ul class="bp-checklist">
-    <li><strong>Deep review (Sign in with HF)</strong><span>Runs open-source models through your free Hugging Face account &mdash; never sent to ChatGPT, Claude, or Gemini, and never used to train AI models.</span></li>
-    <li><strong>Private / Quick checks (no sign-in)</strong><span>Processes your file directly on this open-source page and discards temporary files after your session, with no external AI calls.</span></li>
-    <li><strong>Run on your own computer</strong><span>For strictly confidential, clinical, or patent-pending work, you or your lab can run this open-source tool completely offline on your own computer so nothing ever leaves your machine (see <em>CLI &amp; Skill</em>).</span></li>
-    <li><strong>PubMed &amp; CrossRef (off by default)</strong><span>When enabled, only your reference list (titles, authors, DOIs) is looked up &mdash; your unpublished text and figures are never sent.</span></li>
+    <li><strong>Private on-Space<br>(ZeroGPU)</strong><span><strong>Strictly on this Space, no sign-in.</strong> Runs an open-weight model directly on this app&rsquo;s GPU container. Your file is never sent to Claude, ChatGPT, Gemini, or any external AI API. Note: shared ZeroGPU slices are capped at 90s, so this mode is best for rapid confidential checks (unless we receive funding to provide dedicated GPUs).</span></li>
+    <li><strong>Deep review<br>(Sign in with HF)</strong><span><strong>Best accuracy &amp; figure depth (standard).</strong> Routes open-weight models (default <code>thinkingmachines/Inkling-2-Small</code>) through Hugging Face Inference Providers under your own account &mdash; never proprietary closed labs, and under zero-training API inference terms. Because extracted text and figure tiles transit an inference provider, use a local server or <em>Private on-Space</em> for strictly embargoed or sensitive manuscripts.</span></li>
+    <li><strong>PubMed &amp; CrossRef<br>(off by default)</strong><span><strong>Metadata only.</strong> When toggled on, only your reference list (titles, authors, DOIs) is queried &mdash; your unpublished manuscript text and figures are never sent.</span></li>
   </ul>
   <p class="bp-privacy-footnote">
-    100% open source (<a href="https://github.com/EhsanRS/biomed-proof" target="_blank" rel="noopener">github.com/EhsanRS/biomed-proof</a>) &middot; No stored uploads, no tracking, no model training.
+    <strong>Temporary files &amp; model substitution:</strong> Uploaded files live only in an isolated temporary directory for the duration of your browser session &mdash; we cannot see your files. You can swap in any open-weight model ID or your institution&rsquo;s own vLLM/Ollama endpoint directly in <strong>Advanced settings</strong> on the left.
   </p>
 </div>
 """
