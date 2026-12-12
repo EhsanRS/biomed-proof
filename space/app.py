@@ -50,9 +50,10 @@ _OAUTH_ENABLED = bool(
 try:
     import spaces  # type: ignore
 
-    # Default ZeroGPU `large` (48GB VRAM, 1x quota) with duration=120s stays well within
-    # Hugging Face's per-call cap (whereas `size="xlarge"` applies a 2x quota multiplier).
-    gpu_audit_decorator = spaces.GPU(duration=120)
+    # Default ZeroGPU `large` (48GB VRAM) applies a ~1.5x quota multiplier, so duration=90s
+    # requests ~135s effective quota — staying within anonymous visitors' 180s/day allowance
+    # while signed-in HF Pro users get ~25 min/day.
+    gpu_audit_decorator = spaces.GPU(duration=90)
 except Exception:
     def gpu_audit_decorator(fn):  # type: ignore
         return fn
@@ -78,7 +79,7 @@ def _run_zerogpu_vlm_passes(
             cfg,
             cit_verifs,
             runner,
-            max_seconds=102.0,
+            max_seconds=78.0,
         )
         return json.dumps([f.model_dump(mode="json") for f in llm_findings])
     except Exception as exc:
@@ -1019,6 +1020,11 @@ def run_audit_ui(
     except Exception as exc:  # noqa: BLE001 - surfaced to the user below
         traceback.print_exc()
         reason = str(getattr(exc, "message", "") or exc).strip() or exc.__class__.__name__
+        if "ZeroGPU quota" in reason:
+            reason += (
+                " Tip: open via huggingface.co/spaces/ERazaghi/biomed-proof while signed into "
+                "your Hugging Face account (Pro gives ~25 min/day), or use Quick checks only (no AI)."
+            )
         gr.Warning("Audit failed — see the message above the report.")
         failed = gr.update(value=_run_error_html(reason), visible=True)
         return (failed, *([gr.update()] * (_N_RUN_OUTPUTS - 1)))

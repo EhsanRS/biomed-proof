@@ -410,8 +410,8 @@ def run_llm_passes(
         return max_seconds is not None and (time.monotonic() - t0) >= max_seconds
 
     findings: list[Finding] = []
-    # Use larger section chunks on ZeroGPU so 20+ page papers finish well inside the GPU duration cap
-    chunk_limit = 420 if model_config.backend == "zerogpu" else 160
+    # Use larger section chunks on ZeroGPU so 20+ page papers finish comfortably inside the 90s GPU cap
+    chunk_limit = 520 if model_config.backend == "zerogpu" else 160
     chunks = _chunk_section_lines(bundle, max_lines_per_chunk=chunk_limit)
 
     for idx, (sec_name, chunk_txt) in enumerate(chunks, start=1):
@@ -428,6 +428,10 @@ def run_llm_passes(
         _log(f"Pass 2/5: Inspecting {fig.label} ({len(fig.tiles)} high-res tile(s), {f_i}/{len(bundle.figures)})...")
         prompt = build_figure_audit_prompt(fig, bundle)
         tile_paths = [t.image_path for t in fig.tiles]
+        if model_config.backend == "zerogpu" and len(tile_paths) > 2:
+            # Prefer zoomed half-tiles over full overview on ZeroGPU to maximize OCR detail within 90s
+            zoomed = [t.image_path for t in fig.tiles if t.region_label != "full"]
+            tile_paths = (zoomed or tile_paths)[:2]
         raw = runner.generate(prompt, image_paths=tile_paths)
         findings.extend(_parse_findings_from_json(_extract_json_payload(raw), f"figure:{fig.label}"))
 
