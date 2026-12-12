@@ -824,7 +824,7 @@ EMPTY_SHEET_HTML = """
 <div class="bp-empty-state">
   <h2 class="bp-empty-title">How to run an open-source audit</h2>
   <p class="bp-empty-lead">
-    <strong>Hugging Face</strong> is the open-source hub for scientific AI (like GitHub for open-weight models, not a closed lab). A free account includes monthly inference credits &mdash; no paid plan needed.
+    <strong>Hugging Face</strong> is the open-source hub for scientific AI (like GitHub for open models, not a closed company like OpenAI or Anthropic). A free account includes monthly review credits &mdash; no paid plan needed.
   </p>
   <div class="bp-flow">
     <div class="bp-step-card">
@@ -835,24 +835,32 @@ EMPTY_SHEET_HTML = """
     <div class="bp-step-card">
       <span class="bp-step-num">2</span>
       <span class="bp-step-title">Upload PDF or Word</span>
-      <p class="bp-step-desc">Drop a manuscript, proof, or grant. Prefer no login? Pick <em>Private on-Space</em> or <em>Quick checks</em>.</p>
+      <p class="bp-step-desc">Drop a manuscript, journal proof, or grant. No account? Switch to <em>Private on-Space</em> or <em>Quick checks</em>.</p>
     </div>
     <div class="bp-step-card">
       <span class="bp-step-num">3</span>
       <span class="bp-step-title">Run &amp; download</span>
-      <p class="bp-step-desc">Audits text, 300-DPI figure tiles &amp; citations; exports annotated PDF &amp; Word comments.</p>
+      <p class="bp-step-desc">Click <strong>Run Audit</strong> to review findings and download annotated PDF &amp; Word files.</p>
     </div>
   </div>
 
+  <h3 class="bp-empty-subhead">What Biomed Proof checks</h3>
+  <ul class="bp-checklist">
+    <li><strong>Layout &amp; line numbers</strong><span>Detects single- and two-column pages, preserves existing proof margin numbers (or stamps <code>line_numbered.pdf</code>), and skips existing author marks.</span></li>
+    <li><strong>Figures at 300 DPI</strong><span>Splits dense multi-panel figures into zoomed tiles, links cross-page legends, and cross-checks panel labels, gene names, and keys against text and Methods.</span></li>
+    <li><strong>Cross-section &amp; citations</strong><span>Finds biological contradictions, mismatched sample sizes, wrong citations, empty table columns, and unanswered author queries (plus optional PubMed &amp; CrossRef lookup).</span></li>
+    <li><strong>Annotated PDF &amp; Word</strong><span>Downloads an annotated <code>.pdf</code> with color-coded highlights &amp; proof comments, an annotated <code>.docx</code> with Word margin comments, line-numbered PDF, Markdown, and CSV.</span></li>
+  </ul>
+
   <h3 class="bp-empty-subhead">Privacy &amp; confidentiality</h3>
   <ul class="bp-checklist">
-    <li><strong>Local / lab server</strong><span><strong>Air-gapped (highest privacy).</strong> Run locally via Ollama/vLLM &mdash; zero bytes leave your machine. Best for embargoed, clinical/IRB, or patent-pending work.</span></li>
-    <li><strong>Quick checks / Private on-Space</strong><span><strong>Stays inside this Space, no login.</strong> Processed in ephemeral container memory and discarded after the run; never sent to Claude, ChatGPT, Gemini, or external AI APIs (90s GPU cap).</span></li>
-    <li><strong>Deep review (Sign in with HF)</strong><span><strong>Best depth (standard).</strong> Routes open-weight <code>Inkling-2-Small</code> via HF Inference Providers under your free account (zero-training API terms, no closed labs). Use Local or Private mode for strictly embargoed work.</span></li>
-    <li><strong>PubMed &amp; CrossRef (off by default)</strong><span><strong>Metadata only.</strong> Sends only parsed reference citations (authors, titles, DOIs) &mdash; never manuscript prose or figures.</span></li>
+    <li><strong>Deep review (Sign in with HF)</strong><span>Runs open-source models through your free Hugging Face account &mdash; never sent to ChatGPT, Claude, or Gemini, and never used to train AI models.</span></li>
+    <li><strong>Private / Quick checks (no sign-in)</strong><span>Processes your file directly on this open-source page and discards temporary files after your session, with no external AI calls.</span></li>
+    <li><strong>Run on your own computer</strong><span>For strictly confidential, clinical, or patent-pending work, you or your lab can run this open-source tool completely offline on your own computer so nothing ever leaves your machine (see <em>CLI &amp; Skill</em>).</span></li>
+    <li><strong>PubMed &amp; CrossRef (off by default)</strong><span>When enabled, only your reference list (titles, authors, DOIs) is looked up &mdash; your unpublished text and figures are never sent.</span></li>
   </ul>
   <p class="bp-privacy-footnote">
-    100% MIT open source (<a href="https://github.com/EhsanRS/biomed-proof" target="_blank" rel="noopener">github.com/EhsanRS/biomed-proof</a>) &middot; Temporary session files only &middot; No database, no tracking, no model training.
+    100% open source (<a href="https://github.com/EhsanRS/biomed-proof" target="_blank" rel="noopener">github.com/EhsanRS/biomed-proof</a>) &middot; No stored uploads, no tracking, no model training.
   </p>
 </div>
 """
