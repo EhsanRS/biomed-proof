@@ -143,12 +143,12 @@ ZEROGPU_MODELS = [
 ]
 
 HF_INFERENCE_MODELS = [
-    "zai-org/GLM-5.3-Flash",
     "thinkingmachines/Inkling-2-Small",
-    "thinkingmachines/Inkling-2-Mini",
+    "zai-org/GLM-5.3-Flash",
     "Qwen/Qwen3.5-397B-A17B",
     "Qwen/Qwen3-VL-235B-A22B-Instruct",
     "OpenGVLab/InternVL3_5-241B-A28B",
+    "thinkingmachines/Inkling-2-Mini",
     "zai-org/GLM-5.3",
 ]
 
@@ -1232,9 +1232,9 @@ def build_app() -> gr.Blocks:
                     )
                     dpi_slider = gr.Slider(
                         minimum=180,
-                        maximum=300,
+                        maximum=350,
                         step=10,
-                        value=250,
+                        value=300,
                         label="Figure resolution (DPI)",
                     )
 

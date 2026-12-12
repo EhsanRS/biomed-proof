@@ -50,7 +50,7 @@ def build_section_audit_prompt(
         for m in bundle.author_marks[:40]
     ]
     organism_rules = {
-        "zebrafish": "Zebrafish nomenclature: genes lowercase (e.g. csf1ra, egr1); proteins Title Case (Csf1ra, Egr1); transgenes Tg(promoter:reporter) consistently formatted. Do NOT comment on italics in plain text.",
+        "zebrafish": "Zebrafish nomenclature: genes/mRNA are lowercase (e.g. csf1ra, egr1); proteins and protein-signalling pathways are Title Case (e.g. Csf1ra, Egr1, Sema3e-Plxnd1, Hbegfa-Cd44b) — do NOT flag Title-case protein pathway names as wrong gene casing, and do NOT comment on italics in plain text.",
         "mouse": "Mouse nomenclature: genes Title Case (e.g. Csf1r, Egr1); proteins ALL CAPS (CSF1R, EGR1). Do NOT comment on italics in plain text.",
         "human": "Human nomenclature: genes and proteins ALL CAPS (e.g. CSF1R, EGR1). Do NOT comment on italics in plain text.",
     }.get(bundle.detected_organism, "Check species-appropriate gene vs protein capitalization consistency. Do NOT comment on italics in plain text.")
@@ -163,6 +163,8 @@ CHECK SPECIFICALLY FOR (scan panel-by-panel from left to right, top to bottom):
 3. **Panel reference mismatches**: Does each panel cited in the body text below actually show the condition/gene described (e.g., citing homeostatic Fig. 3D instead of regenerating Fig. 3E, or citing Fig. 4F'/F'' for a gene not plotted in those panels)?
 4. **Sample size (`n=`) and condition discrepancies** between the figure legend and Methods.
 5. **Plot title accuracy** (e.g. title says 'niches' when the figure and legend describe 'microniches').
+
+TINY-FONT RASTER OCR CAUTION: Do NOT invent single-letter typos inside tiny/blurry 4–5pt heatmap or dotplot gene lists (e.g. misreading `k` as `n` in `mertka` or `ly` as `loy` in `Phagolysosomal`). Only report a spelling typo inside a raster figure when the erroneous characters are unmistakably crisp at zoom; if slightly ambiguous, explicitly add "(verify at full resolution)".
 
 All findings about the figure image/key/title itself should use `"category": "Figures"` and `"figure_ref": "{figure.label}"` (use `"Likely errors"` if a body-text sentence cites the wrong panel number).
 

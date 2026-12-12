@@ -196,11 +196,16 @@ def verify_and_deduplicate_findings(
                     existing.line_end = cand.line_end
                 break
             # Merge deterministic + LLM duplicates targeting the exact same line & overlapping quote
+            # (also merge cross-category duplicates between Small text fixes and Consistency, e.g. Novaseq/NextGEM)
             c_q = _norm(cand.exact_quote)
             e_q = _norm(existing.exact_quote)
+            same_or_paired_cat = (
+                cand.category == existing.category
+                or {cand.category, existing.category} == {FindingCategory.SMALL_TEXT_FIXES, FindingCategory.CONSISTENCY}
+            )
             same_quote_on_line = (
                 same_line
-                and cand.category == existing.category
+                and same_or_paired_cat
                 and len(c_q) >= 4
                 and len(e_q) >= 4
                 and (c_q in e_q or e_q in c_q or fuzz.ratio(c_q, e_q) >= 82)
