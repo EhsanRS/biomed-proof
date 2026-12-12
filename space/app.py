@@ -558,22 +558,66 @@ body, .gradio-container {
 
 /* Editorial empty state inside the paper sheet */
 .bp-empty-state {
-  padding: 14px 0 8px 0;
-  max-width: 640px;
+  padding: 12px 0 8px 0;
+  max-width: 700px;
 }
 .bp-empty-title {
   font-family: 'Newsreader', Georgia, serif;
-  font-size: 1.35rem;
+  font-size: 1.38rem;
   line-height: 1.25;
   font-weight: 500;
   color: var(--ink);
   margin: 0 0 10px 0;
 }
+.bp-empty-subhead {
+  font-family: 'Newsreader', Georgia, serif;
+  font-size: 1.06rem;
+  line-height: 1.3;
+  font-weight: 500;
+  color: var(--ink);
+  margin: 22px 0 8px 0;
+  padding-top: 14px;
+  border-top: 1px solid var(--rule);
+}
 .bp-empty-lead {
-  font-size: 0.9rem;
+  font-size: 0.88rem;
+  line-height: 1.62;
+  color: var(--ink-soft);
+  margin: 0 0 14px 0;
+}
+.bp-empty-lead a {
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.bp-steps {
+  margin: 0 0 16px 0;
+  padding-left: 20px;
+  font-size: 0.86rem;
   line-height: 1.6;
   color: var(--ink-soft);
-  margin: 0 0 20px 0;
+}
+.bp-steps li {
+  margin-bottom: 6px;
+}
+.bp-steps li strong {
+  color: var(--ink);
+  font-weight: 500;
+}
+.bp-privacy-callout {
+  margin: 14px 0 0 0;
+  padding: 10px 13px;
+  border: 1px solid var(--rule);
+  border-left: 3px solid var(--ink);
+  border-radius: 4px;
+  background: var(--paper);
+  font-size: 0.82rem;
+  line-height: 1.55;
+  color: var(--ink-soft);
+}
+.bp-privacy-callout strong {
+  color: var(--ink);
+  font-weight: 600;
 }
 .bp-checklist {
   list-style: none;
@@ -748,14 +792,33 @@ MASTHEAD_HTML = """
 
 EMPTY_SHEET_HTML = """
 <div class="bp-empty-state">
-  <h2 class="bp-empty-title">Ready for a manuscript, proof, or grant.</h2>
-  <p class="bp-empty-lead">Upload a PDF or Word document to inspect reading-order line numbers, cropped figure panels, cross-section inconsistencies, and citation metadata.</p>
+  <h2 class="bp-empty-title">Sign in &amp; run an open-source audit</h2>
+  <p class="bp-empty-lead">
+    <strong>What is Hugging Face?</strong> Hugging Face is the open-source hub for scientific AI &mdash; similar to GitHub, but for open-weight models and research tools rather than proprietary closed labs. Signing in connects this Space to your own Hugging Face account so you can run frontier open-weight models (default: <code>thinkingmachines/Inkling-2-Small</code>) with zero markup.
+  </p>
+  <ol class="bp-steps">
+    <li><strong>Sign in (recommended for full depth):</strong> Create a free or Pro account at <a href="https://huggingface.co/join" target="_blank" rel="noopener">huggingface.co</a>, then click <strong>Sign in with Hugging Face</strong> on the left. Free accounts include monthly Inference Provider credits; Pro accounts get higher allowances and priority GPU access.</li>
+    <li><strong>Upload your document:</strong> Drop a <code>.pdf</code> or Word <code>.docx</code> manuscript, journal proof, or grant proposal, select the document type, and optionally check <strong>Verify references on PubMed &amp; CrossRef</strong>.</li>
+    <li><strong>Run Audit &amp; download:</strong> Click <strong>Run Audit</strong> to inspect two-column line numbers, 300-DPI cropped figure panels, cross-section consistency, and citations &mdash; and download an annotated <code>.pdf</code> (highlights &amp; comments), annotated <code>.docx</code> (Word margin comments), line-numbered PDF, Markdown, and CSV.</li>
+  </ol>
+  <p class="bp-empty-lead">
+    <em>No Hugging Face account?</em> Switch <strong>How should this document be reviewed?</strong> on the left to <strong>Private on-Space</strong> (quick on-Space GPU check, no login needed) or <strong>Quick checks only (no AI)</strong>.
+  </p>
+
+  <h3 class="bp-empty-subhead">Privacy &amp; confidentiality &mdash; where does your manuscript go?</h3>
+  <p class="bp-empty-lead">
+    Every line of <strong>biomed-proof</strong> is MIT open source (<a href="https://github.com/EhsanRS/biomed-proof" target="_blank" rel="noopener">github.com/EhsanRS/biomed-proof</a>). This app stores no database of uploads, runs no analytics, and never trains any model on your work. Choose the review mode that matches your lab&rsquo;s confidentiality policy:
+  </p>
   <ul class="bp-checklist">
-    <li><strong>Layout &amp; line numbers</strong><span>Detects single- and two-column zones, preserves existing proof margin numbers (or stamps <code>line_numbered.pdf</code>), and skips existing author marks.</span></li>
-    <li><strong>Figures at 250 DPI</strong><span>Splits dense multi-panel figures into overlapping tiles, links cross-page legends, and cross-checks panel labels against text and Methods.</span></li>
-    <li><strong>PubMed &amp; CrossRef</strong><span>Optional metadata-only lookup verifying author names, years, preprints vs. journals, and e-locators without sending manuscript prose.</span></li>
-    <li><strong>Annotated PDF &amp; Word</strong><span>Downloads an annotated <code>.pdf</code> with color-coded highlights &amp; proof comments, an annotated <code>.docx</code> with Word margin comments, line-numbered PDF, Markdown, and CSV.</span></li>
+    <li><strong>Local / lab server<br>(air-gapped)</strong><span><strong>Highest confidentiality.</strong> Run locally via Ollama or vLLM (see <em>CLI &amp; Skill</em> tab or choose <em>Custom / local lab server</em>). Zero bytes leave your workstation or institutional cluster &mdash; recommended for embargoed, clinical/IRB, or patent-pending work.</span></li>
+    <li><strong>Quick checks only<br>(no AI)</strong><span><strong>No external AI calls.</strong> Your file is parsed in ephemeral temporary memory inside this Space container only and discarded after the run. Runs deterministic checks (reagents, tables, consistency, line numbers, AQs).</span></li>
+    <li><strong>Private on-Space<br>(ZeroGPU)</strong><span><strong>Strictly on this Space, no sign-in.</strong> Runs an open-weight model directly on this Space&rsquo;s ephemeral GPU container. Your file is never sent to Claude, ChatGPT, Gemini, or any external AI API. Note: shared ZeroGPU slices are capped at 90s, so this mode is best for rapid confidential checks.</span></li>
+    <li><strong>Deep review<br>(Sign in with HF)</strong><span><strong>Best accuracy &amp; figure depth (standard).</strong> Routes open-weight models (default <code>thinkingmachines/Inkling-2-Small</code>) through Hugging Face Inference Providers under your own account &mdash; never proprietary closed labs, and under zero-training API inference terms. Because extracted text and figure tiles transit an inference provider, use <em>Local</em> or <em>Private on-Space</em> for strictly embargoed or sensitive manuscripts.</span></li>
+    <li><strong>PubMed &amp; CrossRef<br>(off by default)</strong><span><strong>Metadata only.</strong> When toggled on, only parsed reference citations (titles, authors, DOIs) are queried against NCBI PubMed and CrossRef. Unpublished manuscript prose, numbers, and figures are never sent.</span></li>
   </ul>
+  <div class="bp-privacy-callout">
+    <strong>Temporary files &amp; model substitution:</strong> Uploaded files live only in an isolated temporary directory for the duration of your browser session. You can swap in any open-weight model ID or your institution&rsquo;s own vLLM/Ollama endpoint directly in <strong>Advanced settings</strong> on the left.
+  </div>
 </div>
 """
 
@@ -1208,7 +1271,7 @@ def build_app() -> gr.Blocks:
                     elem_classes=["bp-check"],
                 )
 
-                with gr.Accordion("Advanced settings", open=False, elem_classes=["bp-advanced"]):
+                with gr.Accordion("Advanced settings", open=True, elem_classes=["bp-advanced"]):
                     model_dropdown = gr.Dropdown(
                         choices=HF_INFERENCE_MODELS,
                         value=HF_INFERENCE_MODELS[0],
