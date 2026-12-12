@@ -68,18 +68,22 @@ def _run_zerogpu_vlm_passes(
     import json
     from biomed_proof.models import CitationVerification, DocumentBundle
 
-    bundle = DocumentBundle.model_validate_json(bundle_json)
-    cit_verifs = [CitationVerification.model_validate(c) for c in json.loads(citation_verifications_json)]
-    cfg = ModelConfig(backend="zerogpu", model_id=model_id, supports_vision=True)
-    runner = ZeroGPUTransformersRunner(cfg)
-    llm_findings = run_llm_passes(
-        bundle,
-        cfg,
-        cit_verifs,
-        runner,
-        max_seconds=102.0,
-    )
-    return json.dumps([f.model_dump(mode="json") for f in llm_findings])
+    try:
+        bundle = DocumentBundle.model_validate_json(bundle_json)
+        cit_verifs = [CitationVerification.model_validate(c) for c in json.loads(citation_verifications_json)]
+        cfg = ModelConfig(backend="zerogpu", model_id=model_id, supports_vision=True)
+        runner = ZeroGPUTransformersRunner(cfg)
+        llm_findings = run_llm_passes(
+            bundle,
+            cfg,
+            cit_verifs,
+            runner,
+            max_seconds=102.0,
+        )
+        return json.dumps([f.model_dump(mode="json") for f in llm_findings])
+    except Exception as exc:
+        traceback.print_exc()
+        raise RuntimeError(f"{type(exc).__name__}: {exc}") from exc
 
 
 class ZeroGPUSpaceRunner:
