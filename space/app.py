@@ -849,7 +849,7 @@ def _build_top_strip_html() -> str:
       <button class="bp-copy-btn" type="button" onclick="navigator.clipboard.writeText('{js_escaped}').then(() => {{ this.textContent='Copied'; setTimeout(() => this.textContent='Copy', 1800); }})">Copy</button>
     </div>
   </div>
-  <p class="bp-oss-line"><strong>Prefer 100% open-source with zero model training on unpublished work?</strong> Use the app below &mdash; your manuscript is audited directly inside this open-source Space (or locally on your lab workstation) and is never sent to proprietary AI providers.</p>
+  <p class="bp-oss-line"><strong>Prefer open-source models instead of proprietary AI APIs?</strong> Use the app below &mdash; pick <em>Private on-Space</em> (or run locally on your own computer) so your unpublished manuscript stays inside this open-source Space or on your own machine.</p>
 </div>
 """
 
@@ -897,7 +897,7 @@ EMPTY_SHEET_HTML = """
   <p class="bp-empty-lead">In this app, we have two routes for AI review (plus instant rule-based <em>Quick checks</em> with no AI):</p>
   <ul class="bp-checklist">
     <li><strong>Private on-Space<br>(ZeroGPU)</strong><span><strong>Strictly on this Space, no sign-in.</strong> Runs an open-weight model directly on this app&rsquo;s GPU container. Your file is never sent to Claude, ChatGPT, Gemini, or any external AI API. Note: shared ZeroGPU slices are capped at 90s, so this mode is best for rapid confidential checks (unless we receive funding to provide dedicated GPUs).</span></li>
-    <li><strong>Deep review<br>(Sign in with HF)</strong><span><strong>Best accuracy &amp; figure depth (standard).</strong> Routes open-weight models (default <code>thinkingmachines/Inkling-2-Small</code>) through Hugging Face Inference Providers under your own account &mdash; never proprietary closed labs, and under zero-training API inference terms. Because extracted text and figure tiles transit an inference provider, use a local server or <em>Private on-Space</em> for strictly embargoed or sensitive manuscripts.</span></li>
+    <li><strong>Deep review<br>(Sign in with HF)</strong><span><strong>Best accuracy &amp; figure depth (standard).</strong> Routes open-weight models (default <code>thinkingmachines/Inkling-2-Small</code>) through Hugging Face Inference Providers under your own account &mdash; never proprietary closed labs; Hugging Face does not store or train on your requests, though the serving provider&rsquo;s own data policy applies (you can pin a specific provider with <code>model:provider</code> in Advanced settings). Because extracted text and figure tiles transit a serving provider, use a local server or <em>Private on-Space</em> for strictly embargoed or sensitive manuscripts.</span></li>
     <li><strong>PubMed &amp; CrossRef<br>(off by default)</strong><span><strong>Metadata only.</strong> When toggled on, only your reference list (titles, authors, DOIs) is queried &mdash; your unpublished manuscript text and figures are never sent.</span></li>
   </ul>
   <p class="bp-privacy-footnote">
