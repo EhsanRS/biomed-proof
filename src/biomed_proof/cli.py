@@ -251,7 +251,8 @@ def cmd_audit(
     vision_model: Optional[str] = typer.Option(None, "--vision-model", help="Optional separate VLM for figures if primary model is text-only."),
     base_url: Optional[str] = typer.Option(None, "--base-url", help="Custom OpenAI-compatible base URL."),
     api_key: Optional[str] = typer.Option(None, "--api-key", help="API key or HF token (falls back to HF_TOKEN / OPENAI_API_KEY)."),
-    provider: Optional[str] = typer.Option(None, "--provider", help="Optional HF Inference Provider suffix (e.g. fastest, cheapest)."),
+    provider: Optional[str] = typer.Option(None, "--provider", help="HF Inference Provider suffix (e.g. nebius, fireworks-ai, deepinfra, together; defaults to 'nebius' for Inkling-2-Small)."),
+    bill_to: Optional[str] = typer.Option(None, "--bill-to", help="Optional HF Organization slug for X-HF-Bill-To billing (falls back to HF_BILL_TO)."),
     verify_refs: bool = typer.Option(False, "--verify-refs/--no-verify-refs", help="Toggle online PubMed & CrossRef metadata verification."),
     dpi: int = typer.Option(300, "--dpi", help="DPI for figure cropping."),
     export_pdf: bool = typer.Option(True, "--export-pdf/--no-export-pdf", help="Export annotated .pdf with native highlights and margin comments."),
@@ -271,17 +272,22 @@ def cmd_audit(
             vision_model_id=vision_model or p_cfg.get("vision_model_id"),
             base_url=base_url or p_cfg.get("base_url"),
             api_key=api_key,
-            provider=provider,
+            provider=provider if provider is not None else p_cfg.get("provider"),
+            bill_to=bill_to,
             supports_vision=p_cfg.get("supports_vision", True),
         )
     else:
+        effective_provider = provider
+        if effective_provider is None and backend == "hf-inference" and ":" not in model and model == "thinkingmachines/Inkling-2-Small":
+            effective_provider = "nebius"
         cfg = ModelConfig(
             backend=backend,  # type: ignore[arg-type]
             model_id=model,
             vision_model_id=vision_model,
             base_url=base_url,
             api_key=api_key,
-            provider=provider,
+            provider=effective_provider,
+            bill_to=bill_to,
             supports_vision=True,
         )
 

@@ -88,17 +88,19 @@ MODEL_PRESETS: dict[str, dict[str, Any]] = {
         "supports_vision": True,
         "notes": "31B dense natively multimodal model (auto 4-bit NF4 on 48GB ZeroGPU).",
     },
-    "hf:glm-5.3-flash": {
-        "backend": "hf-inference",
-        "model_id": "zai-org/GLM-5.3-Flash",
-        "supports_vision": True,
-        "notes": "320B-A18B natively multimodal MoE via Hugging Face Inference Providers.",
-    },
     "hf:inkling-2-small": {
         "backend": "hf-inference",
         "model_id": "thinkingmachines/Inkling-2-Small",
+        "provider": "nebius",
         "supports_vision": True,
-        "notes": "594B-A17B native multimodal MoE with 1M context & calibrated uncertainty.",
+        "notes": "594B-A17B native multimodal MoE pinned to Nebius (EU, zero data retention).",
+    },
+    "hf:glm-5.3-flash": {
+        "backend": "hf-inference",
+        "model_id": "zai-org/GLM-5.3-Flash",
+        "provider": "nebius",
+        "supports_vision": True,
+        "notes": "320B-A18B natively multimodal MoE pinned to Nebius (EU, zero data retention).",
     },
     "hf:qwen3.5-397b": {
         "backend": "hf-inference",
@@ -253,7 +255,17 @@ class OpenAICompatRunner:
                 "Hugging Face Inference Providers require an HF token. "
                 "Set HF_TOKEN, pass --api-key, or sign in via the Hugging Face Space OAuth button."
             )
-        self.client = OpenAI(base_url=base_url, api_key=api_key, timeout=config.timeout_seconds)
+        extra_headers: dict[str, str] = {}
+        if config.backend == "hf-inference":
+            bill_to = (config.bill_to or os.environ.get("HF_BILL_TO") or "").strip()
+            if bill_to:
+                extra_headers["X-HF-Bill-To"] = bill_to
+        self.client = OpenAI(
+            base_url=base_url,
+            api_key=api_key,
+            timeout=config.timeout_seconds,
+            default_headers=extra_headers or None,
+        )
 
     def _effective_model(self, use_vision: bool) -> str:
         base_model = (

@@ -152,6 +152,14 @@ HF_INFERENCE_MODELS = [
     "zai-org/GLM-5.3",
 ]
 
+HF_PROVIDER_CHOICES = [
+    ("Nebius (EU · zero data retention — default)", "nebius"),
+    ("Fireworks AI (zero data retention)", "fireworks-ai"),
+    ("DeepInfra (zero data retention)", "deepinfra"),
+    ("Together AI (zero data retention)", "together"),
+    ("Auto (HF router chooses)", ""),
+]
+
 LOCAL_MODELS = [
     "qwen3.5:27b",
     "gemma4:26b",
@@ -897,7 +905,7 @@ EMPTY_SHEET_HTML = """
   <p class="bp-empty-lead">In this app, we have two routes for AI review (plus instant rule-based <em>Quick checks</em> with no AI):</p>
   <ul class="bp-checklist">
     <li><strong>Private on-Space<br>(ZeroGPU)</strong><span><strong>Strictly on this Space, no sign-in.</strong> Runs an open-weight model directly on this app&rsquo;s GPU container. Your file is never sent to Claude, ChatGPT, Gemini, or any external AI API. Note: shared ZeroGPU slices are capped at 90s, so this mode is best for rapid confidential checks (unless we receive funding to provide dedicated GPUs).</span></li>
-    <li><strong>Deep review<br>(Sign in with HF)</strong><span><strong>Best accuracy &amp; figure depth (standard).</strong> Routes open-weight models (default <code>thinkingmachines/Inkling-2-Small</code>) through Hugging Face Inference Providers under your own account &mdash; never proprietary closed labs; Hugging Face does not store or train on your requests, though the serving provider&rsquo;s own data policy applies (you can pin a specific provider with <code>model:provider</code> in Advanced settings). Because extracted text and figure tiles transit a serving provider, use a local server or <em>Private on-Space</em> for strictly embargoed or sensitive manuscripts.</span></li>
+    <li><strong>Deep review<br>(Sign in with HF)</strong><span><strong>Best accuracy &amp; figure depth (standard).</strong> Routes open-weight <code>thinkingmachines/Inkling-2-Small</code> through Hugging Face, pinned by default to <strong>Nebius</strong> (<code>:nebius</code>, EU-hosted, zero-data-retention / no-training API policy; Fireworks AI, DeepInfra, and Together are also selectable in Advanced settings). Hugging Face does not store or train on your requests. For strictly embargoed or sensitive manuscripts, use a local server or <em>Private on-Space</em>.</span></li>
     <li><strong>PubMed &amp; CrossRef<br>(off by default)</strong><span><strong>Metadata only.</strong> When toggled on, only your reference list (titles, authors, DOIs) is queried &mdash; your unpublished manuscript text and figures are never sent.</span></li>
   </ul>
   <p class="bp-privacy-footnote">
@@ -958,9 +966,9 @@ def _render_metrics_html(report: AuditReport) -> str:
 def _backend_note_html(backend_choice: str) -> str:
     if backend_choice == MODE_DEEP:
         return (
-            '<div class="bp-note"><strong>Standard review:</strong> runs a frontier open-weight multimodal model '
-            "through your Hugging Face account (no Claude/ChatGPT/Gemini APIs). Click <strong>Sign in with Hugging Face</strong> above; "
-            "use <strong>Private on-Space</strong> or local mode for strictly embargoed work.</div>"
+            '<div class="bp-note"><strong>Standard review:</strong> runs open-weight <code>Inkling-2-Small</code> '
+            "via Hugging Face pinned to <strong>Nebius</strong> (EU, zero-data-retention API policy) under your free HF account. "
+            "Click <strong>Sign in with Hugging Face</strong> above, or use <strong>Private on-Space</strong> for strictly embargoed work.</div>"
         )
     if backend_choice == MODE_PRIVATE:
         return (
@@ -982,6 +990,7 @@ def _update_model_choices(backend_choice: str):
     if backend_choice == MODE_DEEP:
         return (
             gr.update(choices=HF_INFERENCE_MODELS, value=HF_INFERENCE_MODELS[0], visible=True),
+            gr.update(visible=True, value="nebius"),
             gr.update(visible=True, value="thinkingmachines/Inkling-2-Small"),
             gr.update(visible=False),
             gr.update(visible=False),
@@ -993,6 +1002,7 @@ def _update_model_choices(backend_choice: str):
             gr.update(visible=False),
             gr.update(visible=False),
             gr.update(visible=False),
+            gr.update(visible=False),
             _backend_note_html(backend_choice),
         )
     if backend_choice == MODE_QUICK:
@@ -1001,10 +1011,12 @@ def _update_model_choices(backend_choice: str):
             gr.update(visible=False),
             gr.update(visible=False),
             gr.update(visible=False),
+            gr.update(visible=False),
             _backend_note_html(backend_choice),
         )
     return (
         gr.update(choices=LOCAL_MODELS, value=LOCAL_MODELS[0], visible=True),
+        gr.update(visible=False),
         gr.update(visible=False),
         gr.update(visible=True),
         gr.update(visible=True),
@@ -1023,6 +1035,7 @@ def _run_audit_core(
     doc_mode: str,
     backend_choice: str,
     selected_model: str,
+    selected_provider: str,
     custom_model_override: str,
     vision_model_override: str,
     custom_base_url: str,
@@ -1058,14 +1071,18 @@ def _run_audit_core(
         if not token:
             raise gr.Error("Sign in with Hugging Face (or set HF_TOKEN) to run Deep review, or switch to Private on-Space.")
         is_text_only = model_id.rstrip("/").lower().endswith("glm-5.3")
+        pinned_provider = (selected_provider or "").strip() or None
         cfg = ModelConfig(
             backend="hf-inference",
             model_id=model_id,
             vision_model_id=vision_id if is_text_only else None,
             api_key=token,
+            provider=pinned_provider,
+            bill_to=(os.environ.get("HF_BILL_TO") or "").strip() or None,
             supports_vision=not is_text_only,
         )
-        progress(0.28, desc=f"Running Deep review ({model_id})...")
+        prov_label = f":{pinned_provider}" if (pinned_provider and ":" not in model_id) else ""
+        progress(0.28, desc=f"Running Deep review ({model_id}{prov_label})...")
         report = run_full_audit(
             bundle,
             model_config=cfg,
@@ -1165,6 +1182,7 @@ def run_audit_ui(
     doc_mode: str,
     backend_choice: str,
     selected_model: str,
+    selected_provider: str,
     custom_model_override: str,
     vision_model_override: str,
     custom_base_url: str,
@@ -1181,6 +1199,7 @@ def run_audit_ui(
             doc_mode,
             backend_choice,
             selected_model,
+            selected_provider,
             custom_model_override,
             vision_model_override,
             custom_base_url,
@@ -1376,6 +1395,13 @@ def build_app() -> gr.Blocks:
                         info="Pick an open-source preset or type any model ID.",
                         allow_custom_value=True,
                     )
+                    provider_dropdown = gr.Dropdown(
+                        choices=HF_PROVIDER_CHOICES,
+                        value="nebius",
+                        label="Serving provider (pinned)",
+                        info="Pins your audit to a single zero-data-retention provider (disable auto-routing).",
+                        visible=True,
+                    )
                     custom_model = gr.Textbox(
                         label="Custom model ID override",
                         placeholder="e.g. thinkingmachines/Inkling-2-Small",
@@ -1493,7 +1519,7 @@ def build_app() -> gr.Blocks:
         backend_input.change(
             fn=_update_model_choices,
             inputs=[backend_input],
-            outputs=[model_dropdown, vision_model, custom_url, custom_key, privacy_note],
+            outputs=[model_dropdown, provider_dropdown, vision_model, custom_url, custom_key, privacy_note],
         )
 
         cat_filter.change(
@@ -1507,6 +1533,7 @@ def build_app() -> gr.Blocks:
             doc_mode,
             backend_choice,
             selected_model,
+            selected_provider,
             custom_model_override,
             vision_model_override,
             custom_base_url,
@@ -1520,6 +1547,7 @@ def build_app() -> gr.Blocks:
                 doc_mode,
                 backend_choice,
                 selected_model,
+                selected_provider,
                 custom_model_override,
                 vision_model_override,
                 custom_base_url,
@@ -1548,6 +1576,7 @@ def build_app() -> gr.Blocks:
                 mode_input,
                 backend_input,
                 model_dropdown,
+                provider_dropdown,
                 custom_model,
                 vision_model,
                 custom_url,

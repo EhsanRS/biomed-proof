@@ -242,7 +242,11 @@ class ModelConfig(BaseModel):
     api_key: str | None = None
     provider: str | None = Field(
         default=None,
-        description="Optional Hugging Face Inference Provider routing suffix (e.g., ':fastest', ':cheapest', or provider name).",
+        description="Optional Hugging Face Inference Provider routing suffix (e.g., 'nebius', 'fireworks-ai', 'deepinfra', 'together', 'fastest').",
+    )
+    bill_to: str | None = Field(
+        default=None,
+        description="Optional Hugging Face Organization name for X-HF-Bill-To org billing (falls back to HF_BILL_TO env var).",
     )
     temperature: float = 0.1
     max_tokens: int = 16384
