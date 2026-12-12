@@ -1,0 +1,29 @@
+# Python & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+.venv-win/
+venv/
+dist/
+build/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Local test runs, bundles & sensitive manuscript outputs
+live_test_*/
+audit_bundle/
+audit_output/
+test_audit/
+grant_audit/
+*.pdf
+*.docx
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+.env

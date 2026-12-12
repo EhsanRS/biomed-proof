@@ -1,0 +1,105 @@
+---
+name: biomed-proof
+description: Thorough biomedical manuscript, journal proof, and grant proposal auditor. Use when asked to proofread, fact-check, or audit a scientific PDF or Word (.docx) document, including checking figures/panels at high zoom, line-numbered text consistency, reagent/method errors, biological contradictions, citations/references, and author queries.
+---
+
+# `biomed-proof` — Biomedical Manuscript, Proof & Grant Auditor
+
+Use this skill whenever the user provides a biomedical **PDF** or **Word (`.docx`)** manuscript, journal proof, or grant proposal and wants a thorough pre-submission or proof-stage review with exact line numbers, zoomed figure inspection, cross-section consistency checking, and optional PubMed/CrossRef reference verification.
+
+## Prerequisites
+
+Ensure the open-source Python helper `biomed-proof` is installed (`biomed-proof --help`). If missing, install it from the repository or PyPI (`pip install biomed-proof`).
+
+---
+
+## Mandatory Workflow
+
+### Step 1 — Run Deterministic Preparation & High-Res Figure Tiling
+Run `biomed-proof prepare` on the user's PDF or `.docx` file to normalize reading order (including two-column layouts), preserve existing journal proof margin line numbers (or stamp new ones), extract existing PDF annotations / Word Track Changes / Author Queries, crop 250-DPI overlapping figure tiles + PDF vector text, and generate the deterministic pre-flight index:
+
+```bash
+biomed-proof prepare "<INPUT_FILE>" --out "./audit_bundle" --mode manuscript
+# Use --mode proof for typeset journal proofs, or --mode grant for grant proposals
+```
+
+This creates inside `./audit_bundle/`:
+- `numbered_text.txt` — canonical line-numbered text (`[L###|P#:C#]`) in true reading order
+- `line_numbered.pdf` — reference PDF with margin line numbers stamped
+- `author_marks.json` — existing PDF highlights/comments, Word Track Changes, and Author Queries (`AQ#`)
+- `preflight_index.json` — organism detection, UK/US spelling preference, abbreviation audit, sample-size ledger, consistency conflicts, and empty table columns
+- `deterministic_findings.json` — zero-hallucination deterministic findings already found
+- `figures/` — 250-DPI cropped & overlapping figure tiles (`*.png`)
+- `bundle.json` — complete structured document including extracted PDF vector text inside each figure
+
+### Step 2 — Optional Online PubMed & CrossRef Verification (Respect User Privacy!)
+Ask or check whether the user wants **online metadata-only bibliographic verification** (which queries CrossRef and PubMed using *only* the reference list entries—never unpublished manuscript text):
+
+```bash
+biomed-proof verify-refs "./audit_bundle"
+```
+
+If the user prefers strictly offline auditing, skip this step and explicitly state in the final report that bibliographic details were not looked up online and should be confirmed manually.
+
+### Step 3 — Inspect Author Marks & Pre-Flight Index First
+Read `./audit_bundle/author_marks.json`, `./audit_bundle/preflight_index.json`, and `./audit_bundle/deterministic_findings.json`.
+
+**Critical rules:**
+1. **Skip already-marked edits:** Never re-flag typos, hyphenations, or circled figure labels that the author has already marked in `author_marks.json`.
+2. **Propagate author style choices:** If an author mark changes a convention (e.g. `l` → `L`, `ml` → `mL`, or a transgene name), check whether other unmarked lines still use the old form and flag them under *Consistency*.
+3. **Ignore PDF line-break hyphenation artifacts.**
+
+### Step 4 — Read the Full Numbered Text & Cross-Check Sections
+Read `./audit_bundle/numbered_text.txt` thoroughly from start to finish (chunking cleanly if very long). Consult `references/biomedical_checklist.md` (and `references/grant_checklist.md` for grant proposals) to systematically hunt for:
+- **Biological / factual contradictions** across sections (e.g. describing a mutant as a full null in Results vs hypomorphic in Discussion/Methods; calling protease inhibitors "proteases").
+- **Reagent, buffer, instrument, and protocol errors** (missing buffer name after molarity, `DBPS` vs `DPBS`, missing citation after *"as previously described."*, wrong kit/microscope/Act names).
+- **Numerical & arithmetic discrepancies** (`n =` in legends vs Methods; cell counts not summing to reported totals; empty Grant ID columns in funding tables).
+- **Semantic citation mismatches** (in-text claim or software tool citing the wrong paper—check against `citation_verifications.json` if Step 2 ran, or against reference titles in `numbered_text.txt`).
+
+### Step 5 — Visually Inspect Every High-Res Figure Tile
+List all PNG files in `./audit_bundle/figures/` and inspect **every zoomed tile image** alongside the figure's `vector_text_lines`, its caption, and every body paragraph citing that figure (from `bundle.json`). Check for:
+- Typos in keys, legends, axis labels, and panel titles (missing letters, missing spaces, wrong gene/receptor names).
+- Gene/transgene/cell-type mismatches between figure graphics, legends, and main text.
+- Species-specific gene/protein capitalization & italicization rules (zebrafish lowercase italic genes vs human ALL-CAPS genes).
+- Panel reference mismatches (does the cited panel actually show the condition/gene described in the sentence?).
+- Scale bars, colorbars, and legend `n=` vs Methods `n=`.
+
+### Step 6 — Run Grounding Verification & Generate Final Deliverables
+Save your structured findings to `./audit_bundle/agent_findings.json` using the schema:
+
+```json
+{
+  "findings": [
+    {
+      "category": "Likely errors",
+      "severity": "high",
+      "line_start": 454,
+      "line_end": 454,
+      "figure_ref": null,
+      "exact_quote": "metabolic support These properties",
+      "issue": "Missing full stop between sentences.",
+      "suggested_fix": "metabolic support. These properties"
+    }
+  ]
+}
+```
+
+Valid categories: `"Likely errors"`, `"Figures"`, `"Small text fixes"`, `"Consistency"`, `"References"`, `"Author queries"`.
+
+Then run the grounding gate & multi-format exporter:
+
+```bash
+biomed-proof verify-report "./audit_bundle" "./audit_bundle/agent_findings.json" --export-docx --export-csv
+```
+
+This programmatically verifies every quote and line number, removes duplicates and author-marked items, merges deterministic and PubMed/CrossRef findings, and generates:
+- `audit_report.md`
+- `audit_report.csv`
+- `line_numbered.pdf`
+- `<name>_annotated.docx` (with findings injected as native Microsoft Word margin comments!)
+
+### Step 7 — Present the Final Review Clearly
+Present the verified findings concisely grouped into **Likely errors**, **Figures**, **Small text fixes**, **Consistency**, **References**, and **Author queries**, explicitly noting:
+- Whether line numbers match the proof's existing margin numbers or the generated `line_numbered.pdf`.
+- Whether online PubMed/CrossRef verification was run (or if reference checks are from text/memory and should be confirmed).
+- Direct links/paths to the generated `line_numbered.pdf`, `audit_report.md`, and `_annotated.docx` files.

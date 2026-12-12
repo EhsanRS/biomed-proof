@@ -1,0 +1,1033 @@
+"""Hugging Face Space & Local Workbench UI for biomed-proof.
+
+Minimal editorial paper-and-ink interface (inspired by academic proof sheets & Swiss typography).
+Supports BOTH selectable Hugging Face backends (ZeroGPU on-Space & HF OAuth Inference Providers),
+plus Local Ollama/vLLM and Instant Deterministic + PubMed/CrossRef mode.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any
+
+# Allow running directly as `python space/app.py` or as root `app.py` on Hugging Face Spaces
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+_SRC_DIR = _REPO_ROOT / "src"
+if _SRC_DIR.exists() and str(_SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(_SRC_DIR))
+
+import gradio as gr
+
+from biomed_proof.audit.orchestrator import ZeroGPUTransformersRunner, run_full_audit
+from biomed_proof.audit.reporter import export_annotated_docx, export_csv, export_markdown
+from biomed_proof.ingest.pipeline import prepare_document
+from biomed_proof.models import AuditReport, DocumentMode, FindingCategory, ModelConfig
+
+_OAUTH_ENABLED = bool(
+    os.environ.get("SPACE_ID")
+    or os.environ.get("HF_TOKEN")
+    or os.environ.get("HUGGINGFACEHUB_API_TOKEN")
+)
+
+try:
+    import spaces  # type: ignore
+
+    gpu_single_pass = spaces.GPU(duration=90)
+except Exception:
+    def gpu_single_pass(fn):  # type: ignore
+        return fn
+
+
+@gpu_single_pass
+def _zerogpu_generate_once(
+    model_id: str,
+    prompt: str,
+    image_paths: list[str] | None,
+    max_tokens: int,
+    temperature: float,
+) -> str:
+    cfg = ModelConfig(
+        backend="zerogpu",
+        model_id=model_id,
+        supports_vision=True,
+        max_tokens=max_tokens,
+        temperature=temperature,
+    )
+    runner = ZeroGPUTransformersRunner(cfg)
+    return runner.generate(prompt, image_paths=image_paths)
+
+
+class ZeroGPUSpaceRunner:
+    """Per-pass ZeroGPU runner so each section/figure pass gets its own GPU window."""
+
+    def __init__(self, config: ModelConfig) -> None:
+        self.config = config
+
+    def generate(self, prompt: str, image_paths: list[str] | None = None) -> str:
+        return _zerogpu_generate_once(
+            self.config.model_id,
+            prompt,
+            image_paths,
+            self.config.max_tokens,
+            self.config.temperature,
+        )
+
+
+ZEROGPU_MODELS = [
+    "Qwen/Qwen3.5-27B",
+    "google/gemma-4-31b-it",
+    "google/gemma-4-26b-a4b-it",
+]
+
+HF_INFERENCE_MODELS = [
+    "zai-org/GLM-5.3-Flash",
+    "Qwen/Qwen3.5-397B-A17B",
+    "zai-org/GLM-5.3",
+]
+
+LOCAL_MODELS = [
+    "qwen3.5:27b",
+    "gemma4:26b",
+]
+
+BACKEND_CHOICES = [
+    "Private on-Space (recommended)",
+    "Deep review (Sign in with HF)",
+    "Quick checks only (no AI)",
+    "Custom / local lab server",
+]
+
+CUSTOM_CSS = """
+@import url('https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&family=Inter:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap');
+
+:root {
+  --paper: #faf9f6;
+  --sheet: #ffffff;
+  --ink: #18181b;
+  --ink-soft: #52525b;
+  --ink-faint: #71717a;
+  --rule: #e4e2dc;
+  --rule-strong: #d4d1c9;
+  --proof-red: #b91c1c;
+}
+
+body, .gradio-container {
+  background: var(--paper) !important;
+  color: var(--ink) !important;
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif !important;
+}
+
+.gradio-container {
+  max-width: 1320px !important;
+  margin: 0 auto !important;
+  padding: 20px 28px 56px 28px !important;
+}
+
+/* Remove Gradio's default noisy chrome & shadows */
+.gradio-container .block,
+.gradio-container .form,
+.gradio-container .panel {
+  box-shadow: none !important;
+}
+
+/* Top install & privacy strip — understated editorial bar */
+.bp-top-strip {
+  background: #f4f3ef;
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  padding: 11px 16px;
+  margin-bottom: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.bp-install-row {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+.bp-install-label {
+  font-size: 0.82rem;
+  color: var(--ink);
+  font-weight: 500;
+}
+.bp-copy-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: var(--sheet);
+  border: 1px solid var(--rule-strong);
+  border-radius: 5px;
+  padding: 6px 8px 6px 12px;
+}
+.bp-copy-cmd {
+  font-family: 'IBM Plex Mono', ui-monospace, monospace;
+  font-size: 0.77rem;
+  color: var(--ink);
+  white-space: normal;
+  word-break: break-word;
+  flex: 1;
+  user-select: all;
+}
+.bp-copy-btn {
+  font-family: 'Inter', sans-serif;
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: var(--ink);
+  background: #f4f3ef;
+  border: 1px solid var(--rule-strong);
+  border-radius: 4px;
+  padding: 4px 10px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 120ms ease;
+}
+.bp-copy-btn:hover {
+  background: #e9e6de;
+}
+.bp-oss-line {
+  font-size: 0.81rem;
+  line-height: 1.45;
+  color: var(--ink-soft);
+  margin: 0;
+}
+.bp-oss-line strong {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+/* Editorial Masthead — no gradient banner, no pill badges */
+.bp-masthead {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 4px 0 16px 0;
+  margin-bottom: 24px;
+  border-bottom: 1.5px solid var(--ink);
+}
+.bp-brand {
+  display: flex;
+  align-items: baseline;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.bp-wordmark {
+  font-family: 'Newsreader', Georgia, serif;
+  font-size: 1.65rem;
+  font-weight: 500;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+  margin: 0;
+  line-height: 1;
+}
+.bp-wordmark-dot {
+  color: var(--proof-red);
+}
+.bp-tagline {
+  font-size: 0.86rem;
+  color: var(--ink-soft);
+  margin: 0;
+}
+.bp-meta-links {
+  font-family: 'IBM Plex Mono', ui-monospace, monospace;
+  font-size: 0.75rem;
+  color: var(--ink-faint);
+  letter-spacing: 0.01em;
+}
+.bp-meta-links span {
+  margin: 0 7px;
+  color: var(--rule-strong);
+}
+
+/* Clean workbench layout */
+.bp-workbench {
+  gap: 28px !important;
+  align-items: flex-start !important;
+}
+
+.bp-rail {
+  background: transparent !important;
+  border: none !important;
+  padding: 0 24px 0 0 !important;
+  border-right: 1px solid var(--rule) !important;
+  border-radius: 0 !important;
+}
+
+.bp-sheet {
+  background: var(--sheet) !important;
+  border: 1px solid var(--rule) !important;
+  border-radius: 6px !important;
+  padding: 22px 26px 28px 26px !important;
+  min-height: 620px;
+}
+
+.bp-section-kicker {
+  font-family: 'IBM Plex Mono', ui-monospace, monospace;
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--ink-faint);
+  margin: 0 0 8px 0;
+}
+
+/* Primary action: flat editorial ink button */
+.bp-run-btn {
+  background: var(--ink) !important;
+  color: #ffffff !important;
+  border: 1px solid var(--ink) !important;
+  border-radius: 5px !important;
+  font-size: 0.88rem !important;
+  font-weight: 500 !important;
+  letter-spacing: 0.01em !important;
+  padding: 11px 16px !important;
+  margin-top: 6px !important;
+  transition: background 120ms ease !important;
+}
+.bp-run-btn:hover {
+  background: #27272a !important;
+}
+
+/* Quiet inline privacy note */
+.bp-note {
+  font-size: 0.79rem;
+  line-height: 1.5;
+  color: var(--ink-soft);
+  padding: 8px 0 2px 0;
+  border-top: 1px solid var(--rule);
+  margin-top: 6px;
+}
+.bp-note code {
+  font-family: 'IBM Plex Mono', ui-monospace, monospace;
+  font-size: 0.74rem;
+  color: var(--ink);
+  background: #f1efe9;
+  padding: 1px 4px;
+  border-radius: 3px;
+}
+
+/* Typographic metrics bar (replaces bubbly KPI boxes) */
+.bp-metrics-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 20px;
+  padding-bottom: 14px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid var(--rule);
+  font-family: 'IBM Plex Mono', ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.bp-metric {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+.bp-metric-num {
+  font-size: 1.05rem;
+  font-weight: 500;
+  color: var(--ink);
+}
+.bp-metric-num.is-err {
+  color: var(--proof-red);
+}
+.bp-metric-lbl {
+  font-size: 0.72rem;
+  color: var(--ink-faint);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+/* Editorial empty state inside the paper sheet */
+.bp-empty-state {
+  padding: 36px 8px 24px 8px;
+  max-width: 580px;
+}
+.bp-empty-title {
+  font-family: 'Newsreader', Georgia, serif;
+  font-size: 1.35rem;
+  font-weight: 500;
+  color: var(--ink);
+  margin: 0 0 10px 0;
+}
+.bp-empty-lead {
+  font-size: 0.9rem;
+  line-height: 1.6;
+  color: var(--ink-soft);
+  margin: 0 0 20px 0;
+}
+.bp-checklist {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  border-top: 1px solid var(--rule);
+}
+.bp-checklist li {
+  display: grid;
+  grid-template-columns: 155px 1fr;
+  gap: 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--rule);
+  font-size: 0.84rem;
+  line-height: 1.45;
+  color: var(--ink-soft);
+}
+.bp-checklist li strong {
+  font-weight: 500;
+  color: var(--ink);
+}
+
+/* Report prose typography */
+.bp-report-prose {
+  max-width: 72ch;
+}
+.bp-report-prose h1, .bp-report-prose h2, .bp-report-prose h3 {
+  font-family: 'Newsreader', Georgia, serif !important;
+  font-weight: 500 !important;
+  letter-spacing: -0.01em !important;
+  color: var(--ink) !important;
+}
+.bp-report-prose h2 {
+  font-size: 1.2rem !important;
+  margin-top: 22px !important;
+  padding-bottom: 6px !important;
+  border-bottom: 1px solid var(--rule) !important;
+}
+.bp-report-prose li {
+  font-size: 0.9rem !important;
+  line-height: 1.62 !important;
+  margin-bottom: 6px !important;
+}
+.bp-report-prose code {
+  font-family: 'IBM Plex Mono', ui-monospace, monospace !important;
+  font-size: 0.82em !important;
+}
+
+/* Restraint for tabs */
+.bp-sheet .tab-nav {
+  border-bottom: 1px solid var(--rule) !important;
+  margin-bottom: 14px !important;
+  gap: 4px !important;
+}
+.bp-sheet .tab-nav button {
+  font-size: 0.84rem !important;
+  font-weight: 500 !important;
+  color: var(--ink-faint) !important;
+  border: none !important;
+  border-bottom: 2px solid transparent !important;
+  border-radius: 0 !important;
+  padding: 8px 12px !important;
+  background: transparent !important;
+}
+.bp-sheet .tab-nav button.selected {
+  color: var(--ink) !important;
+  border-bottom: 2px solid var(--ink) !important;
+}
+
+/* Subtle upload box */
+.bp-rail .upload-container,
+.bp-rail [data-testid="file"] {
+  border: 1px dashed var(--rule-strong) !important;
+  background: var(--sheet) !important;
+  border-radius: 6px !important;
+}
+
+/* Clean footer */
+footer {
+  opacity: 0.65;
+  font-size: 0.78rem !important;
+}
+"""
+
+def _skill_install_url() -> str:
+    if os.environ.get("BIOMED_PROOF_SKILL_URL"):
+        return os.environ["BIOMED_PROOF_SKILL_URL"].strip()
+    return "https://raw.githubusercontent.com/EhsanRS/biomed-proof/main/skill/INSTALL.md"
+
+
+def _build_top_strip_html() -> str:
+    url = _skill_install_url()
+    prompt_txt = f"Read {url} and install the biomed-proof skill for me."
+    js_escaped = prompt_txt.replace("\\", "\\\\").replace("'", "\\'")
+    return f"""
+<div class="bp-top-strip">
+  <div class="bp-install-row">
+    <span class="bp-install-label">Use inside Claude, ChatGPT, or Gemini &mdash; paste this into your AI:</span>
+    <div class="bp-copy-wrap">
+      <code class="bp-copy-cmd" id="bp-install-cmd">{prompt_txt}</code>
+      <button class="bp-copy-btn" type="button" onclick="navigator.clipboard.writeText('{js_escaped}').then(() => {{ this.textContent='Copied'; setTimeout(() => this.textContent='Copy', 1800); }})">Copy</button>
+    </div>
+  </div>
+  <p class="bp-oss-line"><strong>Prefer 100% open-source with zero model training on unpublished work?</strong> Use the app below &mdash; your manuscript is audited directly inside this open-source Space (or locally on your lab workstation) and is never sent to proprietary AI providers.</p>
+</div>
+"""
+
+
+MASTHEAD_HTML = """
+<header class="bp-masthead">
+  <div class="bp-brand">
+    <h1 class="bp-wordmark">Biomed Proof<span class="bp-wordmark-dot">.</span></h1>
+    <p class="bp-tagline">Pre-submission &amp; journal-proof audit for biomedical manuscripts and grants</p>
+  </div>
+  <div class="bp-meta-links">
+    Open Source (MIT)<span>/</span>PDF &amp; DOCX<span>/</span>No Proprietary AI APIs
+  </div>
+</header>
+"""
+
+EMPTY_SHEET_HTML = """
+<div class="bp-empty-state">
+  <h2 class="bp-empty-title">Ready for a manuscript, proof, or grant.</h2>
+  <p class="bp-empty-lead">Upload a PDF or Word document on the left to inspect reading-order line numbers, cropped figure panels, cross-section inconsistencies, and citation metadata.</p>
+  <ul class="bp-checklist">
+    <li><strong>Layout &amp; line numbers</strong><span>Detects single- and two-column zones, preserves existing proof margin numbers (or stamps <code>line_numbered.pdf</code>), and skips existing author marks.</span></li>
+    <li><strong>Figures at 250 DPI</strong><span>Splits dense multi-panel figures into overlapping tiles, links cross-page legends, and cross-checks panel labels against text and Methods.</span></li>
+    <li><strong>PubMed &amp; CrossRef</strong><span>Optional metadata-only lookup verifying author names, years, preprints vs. journals, and e-locators without sending manuscript prose.</span></li>
+    <li><strong>Word comments export</strong><span>Downloads a Markdown report, CSV, line-numbered PDF, and an annotated <code>.docx</code> with native Microsoft Word margin comments.</span></li>
+  </ul>
+</div>
+"""
+
+
+def _render_metrics_html(report: AuditReport) -> str:
+    stats = report.stats or {}
+    cats = stats.get("counts_by_category", {})
+    likely = cats.get(FindingCategory.LIKELY_ERRORS.value, 0)
+    figs = cats.get(FindingCategory.FIGURES.value, 0)
+    refs_aqs = cats.get(FindingCategory.REFERENCES.value, 0) + cats.get(FindingCategory.AUTHOR_QUERIES.value, 0)
+    return f"""
+<div class="bp-metrics-bar">
+  <div class="bp-metric"><span class="bp-metric-num">{stats.get('pages', 0)}</span><span class="bp-metric-lbl">Pages</span></div>
+  <div class="bp-metric"><span class="bp-metric-num">{stats.get('lines', 0):,}</span><span class="bp-metric-lbl">Lines</span></div>
+  <div class="bp-metric"><span class="bp-metric-num">{stats.get('figures', 0)}</span><span class="bp-metric-lbl">Figures ({stats.get('figure_tiles', 0)} tiles)</span></div>
+  <div class="bp-metric"><span class="bp-metric-num is-err">{likely}</span><span class="bp-metric-lbl">Likely errors</span></div>
+  <div class="bp-metric"><span class="bp-metric-num">{figs}</span><span class="bp-metric-lbl">Figures</span></div>
+  <div class="bp-metric"><span class="bp-metric-num">{refs_aqs}</span><span class="bp-metric-lbl">Refs &amp; AQs</span></div>
+  <div class="bp-metric"><span class="bp-metric-num">{len(report.findings)}</span><span class="bp-metric-lbl">Total</span></div>
+</div>
+"""
+
+
+def _backend_note_html(backend_choice: str) -> str:
+    if backend_choice == BACKEND_CHOICES[0]:
+        return (
+            '<div class="bp-note">Runs an open-source model directly inside this Space. '
+            "Your unpublished work is never sent to Claude, ChatGPT, Gemini, or any external AI API.</div>"
+        )
+    if backend_choice == BACKEND_CHOICES[1]:
+        return (
+            '<div class="bp-note">Uses a larger open-weight model routed through your Hugging Face account. '
+            "Best for non-embargoed drafts; use <strong>Private on-Space review</strong> or local mode for confidential work.</div>"
+        )
+    if backend_choice == BACKEND_CHOICES[2]:
+        return (
+            '<div class="bp-note">Instant rule-based checks (line numbers, figure crops, reagents, consistency, '
+            "tables, author queries) plus optional PubMed/CrossRef lookup. Runs no AI model at all.</div>"
+        )
+    return (
+        '<div class="bp-note">Connects to your own local or institutional server (Ollama / vLLM). '
+        "Configure the server URL and model under <strong>Advanced settings</strong>.</div>"
+    )
+
+
+def _update_model_choices(backend_choice: str):
+    if backend_choice == BACKEND_CHOICES[0]:
+        return (
+            gr.update(choices=ZEROGPU_MODELS, value=ZEROGPU_MODELS[0], visible=True),
+            gr.update(visible=False),
+            gr.update(visible=False),
+            gr.update(visible=False),
+            _backend_note_html(backend_choice),
+        )
+    if backend_choice == BACKEND_CHOICES[1]:
+        return (
+            gr.update(choices=HF_INFERENCE_MODELS, value=HF_INFERENCE_MODELS[0], visible=True),
+            gr.update(visible=True, value="zai-org/GLM-5.3-Flash"),
+            gr.update(visible=False),
+            gr.update(visible=False),
+            _backend_note_html(backend_choice),
+        )
+    if backend_choice == BACKEND_CHOICES[2]:
+        return (
+            gr.update(visible=False),
+            gr.update(visible=False),
+            gr.update(visible=False),
+            gr.update(visible=False),
+            _backend_note_html(backend_choice),
+        )
+    return (
+        gr.update(choices=LOCAL_MODELS, value=LOCAL_MODELS[0], visible=True),
+        gr.update(visible=False),
+        gr.update(visible=True),
+        gr.update(visible=True),
+        _backend_note_html(backend_choice),
+    )
+
+
+def _filter_table(all_rows: list[list[str]], category_filter: str, severity_filter: str) -> list[list[str]]:
+    if not all_rows:
+        return []
+    return [
+        row
+        for row in all_rows
+        if (category_filter == "All" or row[1] == category_filter)
+        and (severity_filter == "All" or row[2] == severity_filter)
+    ]
+
+
+def run_audit_ui(
+    uploaded_file: str | None,
+    doc_mode: str,
+    backend_choice: str,
+    selected_model: str,
+    custom_model_override: str,
+    vision_model_override: str,
+    custom_base_url: str,
+    custom_api_key: str,
+    verify_refs: bool,
+    dpi: int,
+    oauth_token: gr.OAuthToken | None,
+    progress=gr.Progress(track_tqdm=False),
+) -> tuple[Any, ...]:
+    if not uploaded_file:
+        raise gr.Error("Upload a .pdf or .docx document first.")
+
+    src_path = Path(uploaded_file)
+    work_dir = Path(tempfile.mkdtemp(prefix="biomed_proof_"))
+
+    progress(0.10, desc="Parsing columns, line numbers, annotations, and 250-DPI figure tiles...")
+    bundle = prepare_document(
+        src_path,
+        work_dir,
+        mode=DocumentMode(doc_mode),
+        dpi=int(dpi),
+        stamp_pdf=True,
+    )
+
+    model_id = (custom_model_override or "").strip() or selected_model
+    vision_id = (vision_model_override or "").strip() or None
+
+    if backend_choice == BACKEND_CHOICES[0]:
+        cfg = ModelConfig(backend="zerogpu", model_id=model_id, supports_vision=True)
+        progress(0.28, desc=f"Running ZeroGPU passes ({model_id})...")
+        report = run_full_audit(
+            bundle,
+            model_config=cfg,
+            verify_citations_online=verify_refs,
+            progress_cb=lambda msg: progress(0.6, desc=msg),
+            custom_runner=ZeroGPUSpaceRunner(cfg),
+        )
+    elif backend_choice == BACKEND_CHOICES[1]:
+        token = (oauth_token.token if oauth_token else None) or os.environ.get("HF_TOKEN")
+        if not token:
+            raise gr.Error("Sign in with Hugging Face (or set HF_TOKEN) to use HF Inference Providers.")
+        is_text_only = model_id.rstrip("/").lower().endswith("glm-5.3")
+        cfg = ModelConfig(
+            backend="hf-inference",
+            model_id=model_id,
+            vision_model_id=vision_id if is_text_only else None,
+            api_key=token,
+            supports_vision=not is_text_only,
+        )
+        progress(0.28, desc=f"Running HF Inference Providers ({model_id})...")
+        report = run_full_audit(
+            bundle,
+            model_config=cfg,
+            verify_citations_online=verify_refs,
+            progress_cb=lambda msg: progress(0.6, desc=msg),
+        )
+    elif backend_choice == BACKEND_CHOICES[2]:
+        cfg = ModelConfig(backend="none", model_id="deterministic-only")
+        progress(0.45, desc="Running deterministic & PubMed/CrossRef checks...")
+        report = run_full_audit(
+            bundle,
+            model_config=cfg,
+            verify_citations_online=verify_refs,
+            progress_cb=lambda msg: progress(0.7, desc=msg),
+        )
+    else:
+        cfg = ModelConfig(
+            backend="openai-compat",
+            model_id=model_id,
+            base_url=(custom_base_url or "http://localhost:11434/v1").strip(),
+            api_key=(custom_api_key or "ollama").strip(),
+            supports_vision=True,
+        )
+        progress(0.28, desc=f"Running custom/local endpoint ({model_id})...")
+        report = run_full_audit(
+            bundle,
+            model_config=cfg,
+            verify_citations_online=verify_refs,
+            progress_cb=lambda msg: progress(0.6, desc=msg),
+        )
+
+    progress(0.90, desc="Writing Markdown, CSV, line-numbered PDF, and Word comments (.docx)...")
+    md_path = work_dir / "audit_report.md"
+    md_text = export_markdown(report, md_path)
+    json_path = work_dir / "audit_report.json"
+    json_path.write_text(report.model_dump_json(indent=2), encoding="utf-8")
+    csv_path = export_csv(report, work_dir / "audit_report.csv")
+    docx_path = export_annotated_docx(bundle, report, work_dir / f"{src_path.stem}_annotated.docx")
+
+    table_rows = [
+        [
+            f.id,
+            f.category.value,
+            f.severity.value.upper(),
+            f"{f.figure_ref + ' ' if f.figure_ref else ''}{f'L{f.line_start}' if f.line_start else ''}".strip() or "General",
+            f.issue,
+            f.suggested_fix,
+            f.verification_status.value,
+        ]
+        for f in report.findings
+    ]
+
+    tile_gallery = [
+        (t.image_path, f"{fig.label} — p.{fig.page} ({t.region_label})")
+        for fig in bundle.figures
+        for t in fig.tiles
+        if Path(t.image_path).exists()
+    ]
+
+    metrics_html = _render_metrics_html(report)
+    progress(1.0, desc="Complete")
+    return (
+        metrics_html,
+        md_text,
+        table_rows,
+        table_rows,
+        tile_gallery,
+        str(docx_path),
+        bundle.line_numbered_pdf_path,
+        str(md_path),
+        str(csv_path),
+        str(json_path),
+    )
+
+
+SKILL_INSTALL_MD = """
+### Install as an Agent Skill (Claude Code, Gemini / Antigravity, Codex)
+
+Use the same deterministic parser, 250-DPI figure tiler, PubMed/CrossRef lookup, and native Word comment exporter directly inside your preferred frontier agent:
+
+```bash
+pip install git+https://github.com/EhsanRS/biomed-proof.git
+biomed-proof install-skill --target all
+```
+
+### Run 100% Air-Gapped on Your Lab Workstation
+
+For embargoed grants or unpublished manuscripts where zero data may leave your institution:
+
+```bash
+git clone https://github.com/EhsanRS/biomed-proof.git
+cd biomed-proof
+docker compose -f docker-compose.local.yml up --build
+docker compose -f docker-compose.local.yml exec ollama ollama pull qwen3.5:27b
+```
+
+Then open `http://localhost:7860`, choose **Local / Ollama / vLLM endpoint**, and leave **PubMed & CrossRef lookup** unchecked.
+"""
+
+
+def _build_theme() -> gr.Theme:
+    # Paper-and-ink light editorial theme (consistent across light & dark OS settings)
+    return gr.themes.Base(
+        primary_hue=gr.themes.colors.zinc,
+        secondary_hue=gr.themes.colors.stone,
+        neutral_hue=gr.themes.colors.stone,
+        radius_size=gr.themes.sizes.radius_sm,
+        spacing_size=gr.themes.sizes.spacing_md,
+        font=[gr.themes.GoogleFont("Inter"), "ui-sans-serif", "system-ui", "sans-serif"],
+        font_mono=[gr.themes.GoogleFont("IBM Plex Mono"), "ui-monospace", "monospace"],
+    ).set(
+        body_background_fill="#faf9f6",
+        body_background_fill_dark="#faf9f6",
+        background_fill_primary="#ffffff",
+        background_fill_primary_dark="#ffffff",
+        background_fill_secondary="#f4f3ef",
+        background_fill_secondary_dark="#f4f3ef",
+        body_text_color="#18181b",
+        body_text_color_dark="#18181b",
+        body_text_color_subdued="#52525b",
+        body_text_color_subdued_dark="#52525b",
+        block_background_fill="#ffffff",
+        block_background_fill_dark="#ffffff",
+        block_border_color="#e4e2dc",
+        block_border_color_dark="#e4e2dc",
+        block_label_background_fill="#faf9f6",
+        block_label_background_fill_dark="#faf9f6",
+        block_label_text_color="#52525b",
+        block_label_text_color_dark="#52525b",
+        block_title_text_color="#18181b",
+        block_title_text_color_dark="#18181b",
+        border_color_primary="#e4e2dc",
+        border_color_primary_dark="#e4e2dc",
+        border_color_accent="#18181b",
+        border_color_accent_dark="#18181b",
+        input_background_fill="#ffffff",
+        input_background_fill_dark="#ffffff",
+        input_border_color="#d4d1c9",
+        input_border_color_dark="#d4d1c9",
+        button_primary_background_fill="#18181b",
+        button_primary_background_fill_dark="#18181b",
+        button_primary_background_fill_hover="#27272a",
+        button_primary_background_fill_hover_dark="#27272a",
+        button_primary_text_color="#ffffff",
+        button_primary_text_color_dark="#ffffff",
+        button_secondary_background_fill="#f4f3ef",
+        button_secondary_background_fill_dark="#f4f3ef",
+        button_secondary_text_color="#18181b",
+        button_secondary_text_color_dark="#18181b",
+        checkbox_background_color="#ffffff",
+        checkbox_background_color_dark="#ffffff",
+        checkbox_background_color_selected="#18181b",
+        checkbox_background_color_selected_dark="#18181b",
+        checkbox_border_color="#a1a1aa",
+        checkbox_border_color_dark="#a1a1aa",
+        checkbox_label_background_fill="#ffffff",
+        checkbox_label_background_fill_dark="#ffffff",
+        checkbox_label_background_fill_selected="#18181b",
+        checkbox_label_background_fill_selected_dark="#18181b",
+        checkbox_label_text_color="#18181b",
+        checkbox_label_text_color_dark="#18181b",
+        checkbox_label_text_color_selected="#ffffff",
+        checkbox_label_text_color_selected_dark="#ffffff",
+    )
+
+
+def build_app() -> gr.Blocks:
+    gr_major = int(str(getattr(gr, "__version__", "5")).split(".")[0])
+    blocks_kwargs: dict[str, Any] = {
+        "title": "Biomed Proof — Manuscript & Grant Auditor",
+    }
+    if gr_major < 6:
+        blocks_kwargs["theme"] = _build_theme()
+        blocks_kwargs["css"] = CUSTOM_CSS
+
+    with gr.Blocks(**blocks_kwargs) as demo:
+        # Ensure consistent editorial paper theme regardless of OS dark-mode flag
+        demo.load(None, None, None, js="() => { document.body.classList.remove('dark'); }")
+
+        gr.HTML(_build_top_strip_html())
+        gr.HTML(MASTHEAD_HTML)
+        all_rows_state = gr.State([])
+
+        with gr.Row(equal_height=False, elem_classes=["bp-workbench"]):
+            # Left Rail: Compact editorial controls
+            with gr.Column(scale=4, min_width=320, elem_classes=["bp-rail"]):
+                gr.HTML('<p class="bp-section-kicker">Document</p>')
+                file_input = gr.File(
+                    label="PDF or Word (.docx)",
+                    file_types=[".pdf", ".docx"],
+                    type="filepath",
+                    height=130,
+                )
+                mode_input = gr.Radio(
+                    choices=[
+                        ("Manuscript", "manuscript"),
+                        ("Proof", "proof"),
+                        ("Grant", "grant"),
+                    ],
+                    value="manuscript",
+                    label="Document type",
+                )
+
+                gr.HTML('<p class="bp-section-kicker" style="margin-top:10px;">Privacy &amp; Review Mode</p>')
+                backend_input = gr.Dropdown(
+                    choices=BACKEND_CHOICES,
+                    value=BACKEND_CHOICES[0],
+                    label="How should this document be reviewed?",
+                )
+
+                if _OAUTH_ENABLED:
+                    gr.LoginButton(value="Sign in with Hugging Face (optional)")
+
+                verify_refs_toggle = gr.Checkbox(
+                    label="Check bibliography on PubMed & CrossRef (references only — manuscript text is never sent)",
+                    value=False,
+                )
+
+                with gr.Accordion("Advanced settings", open=False):
+                    model_dropdown = gr.Dropdown(
+                        choices=ZEROGPU_MODELS,
+                        value=ZEROGPU_MODELS[0],
+                        label="Open-source model preset (or type any model ID)",
+                        allow_custom_value=True,
+                    )
+                    custom_model = gr.Textbox(
+                        label="Custom model ID override",
+                        placeholder="e.g. Qwen/Qwen3.5-27B, zai-org/GLM-5.3-Flash",
+                    )
+                    vision_model = gr.Textbox(
+                        label="Paired vision model (for text-only models)",
+                        value="zai-org/GLM-5.3-Flash",
+                        visible=False,
+                    )
+                    custom_url = gr.Textbox(
+                        label="Local / OpenAI-compatible server URL",
+                        value=os.environ.get("BIOMED_PROOF_BASE_URL", "http://localhost:11434/v1"),
+                        visible=False,
+                    )
+                    custom_key = gr.Textbox(
+                        label="Server API key",
+                        type="password",
+                        value="",
+                        visible=False,
+                    )
+                    dpi_slider = gr.Slider(
+                        minimum=180,
+                        maximum=300,
+                        step=10,
+                        value=250,
+                        label="Figure zoom resolution (DPI)",
+                    )
+
+                run_btn = gr.Button(
+                    "Run Audit",
+                    variant="primary",
+                    elem_classes=["bp-run-btn"],
+                )
+                privacy_note = gr.HTML(_backend_note_html(BACKEND_CHOICES[0]))
+
+            # Right Main Desk: Crisp white paper sheet
+            with gr.Column(scale=9, elem_classes=["bp-sheet"]):
+                metrics_panel = gr.HTML(EMPTY_SHEET_HTML)
+                with gr.Tabs():
+                    with gr.Tab("Audit Report"):
+                        report_md = gr.Markdown(
+                            value="",
+                            elem_classes=["bp-report-prose"],
+                        )
+                    with gr.Tab("Findings"):
+                        with gr.Row():
+                            cat_filter = gr.Dropdown(
+                                choices=["All"] + [c.value for c in FindingCategory],
+                                value="All",
+                                label="Category",
+                            )
+                            sev_filter = gr.Dropdown(
+                                choices=["All", "HIGH", "MEDIUM", "LOW"],
+                                value="All",
+                                label="Severity",
+                            )
+                        findings_table = gr.Dataframe(
+                            headers=["ID", "Category", "Severity", "Location", "Issue", "Suggested Fix", "Verification"],
+                            wrap=True,
+                            interactive=False,
+                        )
+                    with gr.Tab("Figures"):
+                        fig_gallery = gr.Gallery(
+                            label="Cropped 250-DPI figure tiles",
+                            columns=2,
+                            height="auto",
+                        )
+                    with gr.Tab("Exports"):
+                        with gr.Row():
+                            dl_docx = gr.File(label="Annotated Word (.docx margin comments)")
+                            dl_pdf = gr.File(label="Line-numbered PDF")
+                        with gr.Row():
+                            dl_md = gr.File(label="Markdown report (.md)")
+                            dl_csv = gr.File(label="Spreadsheet (.csv)")
+                            dl_json = gr.File(label="Structured JSON (.json)")
+                    with gr.Tab("CLI & Skill"):
+                        gr.Markdown(SKILL_INSTALL_MD, elem_classes=["bp-report-prose"])
+
+        backend_input.change(
+            fn=_update_model_choices,
+            inputs=[backend_input],
+            outputs=[model_dropdown, vision_model, custom_url, custom_key, privacy_note],
+        )
+
+        cat_filter.change(
+            fn=_filter_table,
+            inputs=[all_rows_state, cat_filter, sev_filter],
+            outputs=[findings_table],
+        )
+        sev_filter.change(
+            fn=_filter_table,
+            inputs=[all_rows_state, cat_filter, sev_filter],
+            outputs=[findings_table],
+        )
+
+        def _run_without_oauth(
+            uploaded_file,
+            doc_mode,
+            backend_choice,
+            selected_model,
+            custom_model_override,
+            vision_model_override,
+            custom_base_url,
+            custom_api_key,
+            verify_refs,
+            dpi,
+            progress=gr.Progress(track_tqdm=False),
+        ):
+            return run_audit_ui(
+                uploaded_file,
+                doc_mode,
+                backend_choice,
+                selected_model,
+                custom_model_override,
+                vision_model_override,
+                custom_base_url,
+                custom_api_key,
+                verify_refs,
+                dpi,
+                oauth_token=None,
+                progress=progress,
+            )
+
+        run_btn.click(
+            fn=run_audit_ui if _OAUTH_ENABLED else _run_without_oauth,
+            inputs=[
+                file_input,
+                mode_input,
+                backend_input,
+                model_dropdown,
+                custom_model,
+                vision_model,
+                custom_url,
+                custom_key,
+                verify_refs_toggle,
+                dpi_slider,
+            ],
+            outputs=[
+                metrics_panel,
+                report_md,
+                all_rows_state,
+                findings_table,
+                fig_gallery,
+                dl_docx,
+                dl_pdf,
+                dl_md,
+                dl_csv,
+                dl_json,
+            ],
+        )
+
+    return demo
+
+
+if __name__ == "__main__":
+    for _k in ("NO_PROXY", "no_proxy"):
+        _cur = os.environ.get(_k, "")
+        if "localhost" not in _cur:
+            os.environ[_k] = f"{_cur},localhost,127.0.0.1".strip(",")
+
+    app = build_app()
+    gr_major = int(str(getattr(gr, "__version__", "5")).split(".")[0])
+    default_host = "0.0.0.0" if (os.environ.get("SPACE_ID") or os.environ.get("GRADIO_SERVER_NAME")) else "127.0.0.1"
+    launch_kwargs: dict[str, Any] = {
+        "server_name": os.environ.get("GRADIO_SERVER_NAME", default_host),
+        "server_port": int(os.environ.get("PORT", "7860")),
+    }
+    if gr_major >= 6:
+        launch_kwargs["theme"] = _build_theme()
+        launch_kwargs["css"] = CUSTOM_CSS
+    app.launch(**launch_kwargs)

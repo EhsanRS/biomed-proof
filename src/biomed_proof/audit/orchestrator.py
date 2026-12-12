@@ -1,0 +1,436 @@
+"""Pluggable, model-agnostic multi-pass VLM audit orchestrator.
+
+Any open-source or API model can be substituted via `ModelConfig`:
+  - `hf-inference` : Hugging Face Inference Providers (`https://router.huggingface.co/v1`),
+                     e.g. `zai-org/GLM-5.3-Flash`, `Qwen/Qwen3.5-397B-A17B`, `zai-org/GLM-5.3`
+  - `zerogpu`      : In-process Hugging Face `transformers` multimodal inference (for ZeroGPU Spaces),
+                     e.g. `Qwen/Qwen3.5-27B`, `google/gemma-4-31b-it`, `google/gemma-4-26b-a4b-it`
+  - `ollama`       : Local Ollama server (`http://localhost:11434/v1`)
+  - `vllm`         : Local/institutional vLLM or SGLang OpenAI-compatible server
+  - `openai-compat`: Any OpenAI-compatible API endpoint
+  - `none`         : Deterministic + optional PubMed/CrossRef mode (no LLM calls)
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+import re
+from pathlib import Path
+from typing import Any, Callable
+
+from openai import OpenAI
+
+from biomed_proof.audit.prompts import (
+    SYSTEM_AUDITOR,
+    build_citation_semantic_prompt,
+    build_cross_section_prompt,
+    build_figure_audit_prompt,
+    build_section_audit_prompt,
+)
+from biomed_proof.checks.citations_api import verify_references_online
+from biomed_proof.checks.deterministic import run_deterministic_findings
+from biomed_proof.checks.verifier import verify_and_deduplicate_findings
+from biomed_proof.models import (
+    AuditReport,
+    CitationVerification,
+    DocumentBundle,
+    Finding,
+    FindingCategory,
+    ModelConfig,
+    Severity,
+    VerificationStatus,
+)
+
+# Default presets users can pick or freely override with any model ID
+MODEL_PRESETS: dict[str, dict[str, Any]] = {
+    "zerogpu:qwen3.5-27b": {
+        "backend": "zerogpu",
+        "model_id": "Qwen/Qwen3.5-27B",
+        "supports_vision": True,
+        "notes": "Fits 48GB ZeroGPU (large) or 96GB (xlarge); natively multimodal with 262K context.",
+    },
+    "zerogpu:gemma-4-31b": {
+        "backend": "zerogpu",
+        "model_id": "google/gemma-4-31b-it",
+        "supports_vision": True,
+        "notes": "Fits 48GB–96GB ZeroGPU; strong instruction following and native vision.",
+    },
+    "zerogpu:gemma-4-26b-a4b": {
+        "backend": "zerogpu",
+        "model_id": "google/gemma-4-26b-a4b-it",
+        "supports_vision": True,
+        "notes": "Fast MoE natively multimodal model for 48GB ZeroGPU.",
+    },
+    "hf:glm-5.3-flash": {
+        "backend": "hf-inference",
+        "model_id": "zai-org/GLM-5.3-Flash",
+        "supports_vision": True,
+        "notes": "320B-A18B natively multimodal MoE via Hugging Face Inference Providers.",
+    },
+    "hf:glm-5.3": {
+        "backend": "hf-inference",
+        "model_id": "zai-org/GLM-5.3",
+        "vision_model_id": "zai-org/GLM-5.3-Flash",
+        "supports_vision": False,
+        "notes": "753B-A40B flagship text MoE paired with GLM-5.3-Flash for figure vision passes.",
+    },
+    "hf:qwen3.5-397b": {
+        "backend": "hf-inference",
+        "model_id": "Qwen/Qwen3.5-397B-A17B",
+        "supports_vision": True,
+        "notes": "Frontier open-weight natively multimodal MoE via Hugging Face Inference Providers.",
+    },
+    "ollama:qwen3.5-27b": {
+        "backend": "ollama",
+        "model_id": "qwen3.5:27b",
+        "base_url": "http://localhost:11434/v1",
+        "supports_vision": True,
+        "notes": "100% local privacy via Ollama.",
+    },
+    "ollama:gemma4-26b": {
+        "backend": "ollama",
+        "model_id": "gemma4:26b",
+        "base_url": "http://localhost:11434/v1",
+        "supports_vision": True,
+        "notes": "100% local privacy via Ollama.",
+    },
+}
+
+
+def _encode_image_data_url(image_path: str | Path) -> str:
+    data = Path(image_path).read_bytes()
+    b64 = base64.b64encode(data).decode("ascii")
+    return f"data:image/png;base64,{b64}"
+
+
+def _extract_json_payload(raw_text: str) -> dict[str, Any]:
+    """Robustly parse JSON from an LLM response (stripping <think> blocks and code fences)."""
+    cleaned = re.sub(r"<think>.*?</think>", "", raw_text or "", flags=re.S | re.I).strip()
+    # Extract fenced json block if present
+    m_fence = re.search(r"```(?:json)?\s*(\{.*\})\s*```", cleaned, flags=re.S | re.I)
+    if m_fence:
+        cleaned = m_fence.group(1)
+    else:
+        start = cleaned.find("{")
+        end = cleaned.rfind("}")
+        if start != -1 and end != -1 and end > start:
+            cleaned = cleaned[start : end + 1]
+    try:
+        parsed = json.loads(cleaned)
+        return parsed if isinstance(parsed, dict) else {"findings": []}
+    except json.JSONDecodeError:
+        return {"findings": []}
+
+
+def _parse_findings_from_json(payload: dict[str, Any], source_pass: str) -> list[Finding]:
+    raw_list = payload.get("findings")
+    if not isinstance(raw_list, list):
+        return []
+
+    cat_lookup = {c.value.lower(): c for c in FindingCategory}
+    sev_lookup = {s.value.lower(): s for s in Severity}
+    out: list[Finding] = []
+    for item in raw_list:
+        if not isinstance(item, dict) or not item.get("issue"):
+            continue
+        raw_cat = str(item.get("category", "Small text fixes")).strip().lower()
+        cat = cat_lookup.get(raw_cat)
+        if cat is None:
+            if "fig" in raw_cat:
+                cat = FindingCategory.FIGURES
+            elif "err" in raw_cat:
+                cat = FindingCategory.LIKELY_ERRORS
+            elif "ref" in raw_cat or "cit" in raw_cat:
+                cat = FindingCategory.REFERENCES
+            elif "consist" in raw_cat:
+                cat = FindingCategory.CONSISTENCY
+            elif "quer" in raw_cat or "aq" in raw_cat:
+                cat = FindingCategory.AUTHOR_QUERIES
+            else:
+                cat = FindingCategory.SMALL_TEXT_FIXES
+
+        raw_sev = str(item.get("severity", "medium")).strip().lower()
+        sev = sev_lookup.get(raw_sev, Severity.MEDIUM)
+
+        def _to_int(v: Any) -> int | None:
+            if v is None:
+                return None
+            if isinstance(v, int):
+                return v
+            m = re.search(r"\d+", str(v))
+            return int(m.group(0)) if m else None
+
+        out.append(
+            Finding(
+                category=cat,
+                severity=sev,
+                line_start=_to_int(item.get("line_start")),
+                line_end=_to_int(item.get("line_end")),
+                figure_ref=str(item["figure_ref"]) if item.get("figure_ref") else None,
+                exact_quote=str(item.get("exact_quote") or ""),
+                issue=str(item["issue"]).strip(),
+                suggested_fix=str(item.get("suggested_fix") or "").strip(),
+                verification_status=VerificationStatus.UNVERIFIED,
+                source_pass=source_pass,
+            )
+        )
+    return out
+
+
+class OpenAICompatRunner:
+    """Calls any OpenAI-compatible endpoint (HF Inference Providers, Ollama, vLLM, OpenRouter, etc.)."""
+
+    def __init__(self, config: ModelConfig) -> None:
+        self.config = config
+        if config.backend == "hf-inference":
+            base_url = config.base_url or "https://router.huggingface.co/v1"
+            api_key = config.api_key or os.environ.get("HF_TOKEN") or os.environ.get("HUGGINGFACEHUB_API_TOKEN") or ""
+        elif config.backend == "ollama":
+            base_url = config.base_url or "http://localhost:11434/v1"
+            api_key = config.api_key or "ollama"
+        else:
+            base_url = config.base_url or os.environ.get("OPENAI_BASE_URL") or "http://localhost:8000/v1"
+            api_key = config.api_key or os.environ.get("OPENAI_API_KEY") or "EMPTY"
+
+        if not api_key and config.backend == "hf-inference":
+            raise RuntimeError(
+                "Hugging Face Inference Providers require an HF token. "
+                "Set HF_TOKEN, pass --api-key, or sign in via the Hugging Face Space OAuth button."
+            )
+        self.client = OpenAI(base_url=base_url, api_key=api_key, timeout=config.timeout_seconds)
+
+    def _effective_model(self, use_vision: bool) -> str:
+        base_model = (
+            self.config.vision_model_id
+            if (use_vision and self.config.vision_model_id)
+            else self.config.model_id
+        )
+        if self.config.backend == "hf-inference" and self.config.provider and ":" not in base_model:
+            suffix = self.config.provider if self.config.provider.startswith(":") else f":{self.config.provider}"
+            return f"{base_model}{suffix}"
+        return base_model
+
+    def generate(self, prompt: str, image_paths: list[str] | None = None) -> str:
+        use_images = bool(image_paths) and (self.config.supports_vision or bool(self.config.vision_model_id))
+        model_name = self._effective_model(use_vision=use_images)
+
+        if use_images and image_paths:
+            content: list[dict[str, Any]] = [{"type": "text", "text": prompt}]
+            for img_p in image_paths[:4]:
+                if Path(img_p).exists():
+                    content.append(
+                        {
+                            "type": "image_url",
+                            "image_url": {"url": _encode_image_data_url(img_p)},
+                        }
+                    )
+            user_msg: dict[str, Any] = {"role": "user", "content": content}
+        else:
+            user_msg = {"role": "user", "content": prompt}
+
+        resp = self.client.chat.completions.create(
+            model=model_name,
+            messages=[
+                {"role": "system", "content": SYSTEM_AUDITOR},
+                user_msg,
+            ],
+            temperature=self.config.temperature,
+            max_tokens=self.config.max_tokens,
+        )
+        return resp.choices[0].message.content or ""
+
+
+class ZeroGPUTransformersRunner:
+    """In-process Hugging Face `transformers` multimodal runner designed for ZeroGPU Spaces.
+
+    Lazy-loads any Hugging Face VLM (e.g., `Qwen/Qwen3.5-27B`, `google/gemma-4-31b-it`)
+    so model choice can be substituted dynamically without code changes.
+    """
+
+    _cache: dict[str, tuple[Any, Any]] = {}
+
+    def __init__(self, config: ModelConfig) -> None:
+        self.config = config
+
+    def _load(self) -> tuple[Any, Any]:
+        model_id = self.config.model_id
+        if model_id in self._cache:
+            return self._cache[model_id]
+        import torch
+        from transformers import AutoModelForImageTextToText, AutoProcessor
+
+        processor = AutoProcessor.from_pretrained(model_id, trust_remote_code=True)
+        model = AutoModelForImageTextToText.from_pretrained(
+            model_id,
+            torch_dtype=torch.bfloat16,
+            device_map="auto",
+            trust_remote_code=True,
+        )
+        self._cache[model_id] = (processor, model)
+        return processor, model
+
+    def generate(self, prompt: str, image_paths: list[str] | None = None) -> str:
+        from PIL import Image
+        import torch
+
+        processor, model = self._load()
+        images = [Image.open(p).convert("RGB") for p in (image_paths or [])[:4] if Path(p).exists()]
+
+        content: list[dict[str, Any]] = [{"type": "image"} for _ in images]
+        content.append({"type": "text", "text": prompt})
+        messages = [
+            {"role": "system", "content": SYSTEM_AUDITOR},
+            {"role": "user", "content": content if images else prompt},
+        ]
+        rendered = processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+        inputs = processor(
+            text=[rendered],
+            images=images if images else None,
+            return_tensors="pt",
+            padding=True,
+        ).to(model.device)
+
+        with torch.inference_mode():
+            out_ids = model.generate(
+                **inputs,
+                max_new_tokens=self.config.max_tokens,
+                do_sample=self.config.temperature > 0,
+                temperature=max(self.config.temperature, 1e-4),
+            )
+        gen_ids = out_ids[:, inputs["input_ids"].shape[1] :]
+        return processor.batch_decode(gen_ids, skip_special_tokens=True)[0]
+
+
+def _chunk_section_lines(bundle: DocumentBundle, max_lines_per_chunk: int = 160) -> list[tuple[str, str]]:
+    """Group non-reference lines by section and split oversized sections with small overlap."""
+    grouped: list[tuple[str, list[str]]] = []
+    for ln in bundle.lines:
+        if ln.section == "References":
+            continue
+        formatted_tags = [ln.line_id, f"P{ln.page}"]
+        if ln.inline_aq_markers:
+            formatted_tags.append(",".join(ln.inline_aq_markers))
+        if ln.has_copyedit_red:
+            formatted_tags.append("RED_COPYEDIT")
+        formatted = f"[{'|'.join(formatted_tags)}] {ln.text}"
+        if grouped and grouped[-1][0] == ln.section:
+            grouped[-1][1].append(formatted)
+        else:
+            grouped.append((ln.section, [formatted]))
+
+    chunks: list[tuple[str, str]] = []
+    for sec_name, sec_lines in grouped:
+        if len(sec_lines) <= max_lines_per_chunk:
+            chunks.append((sec_name, "\n".join(sec_lines)))
+        else:
+            step = max_lines_per_chunk - 12
+            part = 1
+            for start in range(0, len(sec_lines), step):
+                sub = sec_lines[start : start + max_lines_per_chunk]
+                chunks.append((f"{sec_name} (part {part})", "\n".join(sub)))
+                part += 1
+    return chunks
+
+
+def run_full_audit(
+    bundle: DocumentBundle,
+    model_config: ModelConfig,
+    verify_citations_online: bool = False,
+    max_refs_online: int = 60,
+    progress_cb: Callable[[str], None] | None = None,
+    custom_runner: Any | None = None,
+) -> AuditReport:
+    """Execute the full hybrid deterministic + PubMed/CrossRef + multi-pass VLM audit."""
+    def _log(msg: str) -> None:
+        if progress_cb:
+            progress_cb(msg)
+
+    all_findings: list[Finding] = []
+    citation_verifications: list[CitationVerification] = []
+
+    # Pass 0: Deterministic checks
+    _log("Pass 0/5: Running deterministic consistency, reagent, table, and AQ checks...")
+    all_findings.extend(run_deterministic_findings(bundle))
+
+    # Optional online metadata-only PubMed + CrossRef verification
+    if verify_citations_online and bundle.references:
+        _log(f"Verifying up to {min(len(bundle.references), max_refs_online)} references against CrossRef & PubMed...")
+        citation_verifications, api_findings = verify_references_online(
+            bundle.references, max_refs=max_refs_online
+        )
+        all_findings.extend(api_findings)
+
+    # Select pluggable runner (or skip LLM passes when backend == "none")
+    runner = custom_runner
+    if runner is None and model_config.backend != "none":
+        if model_config.backend == "zerogpu":
+            runner = ZeroGPUTransformersRunner(model_config)
+        else:
+            runner = OpenAICompatRunner(model_config)
+
+    if runner is not None:
+        # Pass 1: Section-by-section deep copyediting & methods rigor
+        chunks = _chunk_section_lines(bundle)
+        for idx, (sec_name, chunk_txt) in enumerate(chunks, start=1):
+            _log(f"Pass 1/5: Auditing text section {idx}/{len(chunks)} ({sec_name})...")
+            prompt = build_section_audit_prompt(sec_name, chunk_txt, bundle)
+            raw = runner.generate(prompt)
+            all_findings.extend(_parse_findings_from_json(_extract_json_payload(raw), f"section:{sec_name}"))
+
+        # Pass 2: Multimodal per-figure audit (zoomed PNG tiles + vector text + legend + citing text)
+        for f_i, fig in enumerate(bundle.figures, start=1):
+            _log(f"Pass 2/5: Inspecting {fig.label} ({len(fig.tiles)} high-res tile(s), {f_i}/{len(bundle.figures)})...")
+            prompt = build_figure_audit_prompt(fig, bundle)
+            tile_paths = [t.image_path for t in fig.tiles]
+            raw = runner.generate(prompt, image_paths=tile_paths)
+            all_findings.extend(_parse_findings_from_json(_extract_json_payload(raw), f"figure:{fig.label}"))
+
+        # Pass 3: Cross-section scientific consistency audit
+        _log("Pass 3/5: Cross-checking Abstract, Results, Methods, Tables, and biological claims...")
+        raw_cross = runner.generate(build_cross_section_prompt(bundle))
+        all_findings.extend(_parse_findings_from_json(_extract_json_payload(raw_cross), "cross_section"))
+
+        # Pass 4: Semantic citation & reference-list accuracy audit
+        if bundle.references:
+            _log("Pass 4/5: Checking in-text citations against reference titles and metadata...")
+            raw_cit = runner.generate(build_citation_semantic_prompt(bundle, citation_verifications))
+            all_findings.extend(_parse_findings_from_json(_extract_json_payload(raw_cit), "citation_semantic"))
+
+    # Pass 5: Anti-hallucination quote/line verification & deduplication
+    _log("Pass 5/5: Grounding line numbers, filtering author-marked edits, and deduplicating...")
+    verified_findings = verify_and_deduplicate_findings(all_findings, bundle, drop_author_marked=True)
+
+    counts_by_cat: dict[str, int] = {}
+    for f in verified_findings:
+        counts_by_cat[f.category.value] = counts_by_cat.get(f.category.value, 0) + 1
+
+    summary = (
+        f"Audited {bundle.page_count} page(s), {len(bundle.lines)} reading-order lines, "
+        f"and {len(bundle.figures)} figure(s) ({sum(len(f.tiles) for f in bundle.figures)} zoomed tile(s)). "
+        f"Skipped {len(bundle.author_marks)} existing author mark(s). "
+        f"Reported {len(verified_findings)} finding(s)."
+    )
+
+    return AuditReport(
+        source_file=Path(bundle.source_path).name,
+        mode=bundle.mode,
+        model_used=model_config.model_id if model_config.backend != "none" else "deterministic-only",
+        backend_used=model_config.backend,
+        online_ref_check_enabled=verify_citations_online,
+        has_existing_line_numbers=bundle.has_existing_line_numbers,
+        summary=summary,
+        findings=verified_findings,
+        citation_verifications=citation_verifications,
+        stats={
+            "pages": bundle.page_count,
+            "lines": len(bundle.lines),
+            "figures": len(bundle.figures),
+            "figure_tiles": sum(len(f.tiles) for f in bundle.figures),
+            "author_marks_skipped": len(bundle.author_marks),
+            "references_parsed": len(bundle.references),
+            "references_verified_online": len(citation_verifications),
+            "counts_by_category": counts_by_cat,
+        },
+    )
