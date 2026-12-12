@@ -1,6 +1,6 @@
 # `biomed-proof`
 
-**Open-source biomedical manuscript, journal proof, and grant proposal auditor** — built to work equally well as:
+**Open-source biomedical manuscript, journal proof, and grant proposal auditor** — live on Hugging Face Spaces at **https://huggingface.co/spaces/ERazaghi/biomed-proof** — built to work equally well as:
 1. An **installable Agent Skill (`SKILL.md` + CLI)** for **Claude (Claude Code / Claude Desktop), Gemini (Antigravity / Gemini CLI), and ChatGPT / Codex**, and
 2. A **fully open-source VLM web app & CLI** (selectable **Hugging Face ZeroGPU**, **Hugging Face Inference Providers with OAuth**, or **100% local Ollama / vLLM** — with any model freely substitutable!).
 

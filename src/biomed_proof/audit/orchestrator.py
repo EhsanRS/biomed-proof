@@ -264,12 +264,38 @@ class ZeroGPUTransformersRunner:
         from transformers import AutoModelForImageTextToText, AutoProcessor
 
         processor = AutoProcessor.from_pretrained(model_id, trust_remote_code=True)
-        model = AutoModelForImageTextToText.from_pretrained(
-            model_id,
-            torch_dtype=torch.bfloat16,
-            device_map="auto",
-            trust_remote_code=True,
-        )
+        load_kwargs: dict[str, Any] = {
+            "device_map": "auto",
+            "trust_remote_code": True,
+        }
+
+        # Auto-select 4-bit NF4 quantization on <=64GB GPUs (e.g., 48GB ZeroGPU large slice)
+        # so 27B-31B multimodal models fit comfortably with generous KV cache for 250-DPI figure tiles.
+        use_4bit = False
+        if torch.cuda.is_available():
+            try:
+                vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024**3)
+                if vram_gb < 64.0:
+                    use_4bit = True
+            except Exception:
+                use_4bit = True
+
+        if use_4bit:
+            try:
+                from transformers import BitsAndBytesConfig
+
+                load_kwargs["quantization_config"] = BitsAndBytesConfig(
+                    load_in_4bit=True,
+                    bnb_4bit_compute_dtype=torch.bfloat16,
+                    bnb_4bit_quant_type="nf4",
+                    bnb_4bit_use_double_quant=True,
+                )
+            except Exception:
+                load_kwargs["torch_dtype"] = torch.bfloat16
+        else:
+            load_kwargs["torch_dtype"] = torch.bfloat16
+
+        model = AutoModelForImageTextToText.from_pretrained(model_id, **load_kwargs)
         self._cache[model_id] = (processor, model)
         return processor, model
 

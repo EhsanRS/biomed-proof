@@ -19,7 +19,7 @@ cp space/packages.txt ../biomed-proof-hf-space/packages.txt
 
 cd ../biomed-proof-hf-space
 git init
-git remote add space https://huggingface.co/spaces/EhsanRS/biomed-proof
+git remote add space git@hf.co:spaces/ERazaghi/biomed-proof
 git add .
 git commit -m "Initial biomed-proof Hugging Face Space"
 git push --force space main

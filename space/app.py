@@ -43,45 +43,46 @@ _OAUTH_ENABLED = bool(
 try:
     import spaces  # type: ignore
 
-    gpu_single_pass = spaces.GPU(duration=90)
+    _gpu_sig = inspect.signature(spaces.GPU).parameters
+    if "size" in _gpu_sig:
+        gpu_audit_decorator = spaces.GPU(duration=180, size="xlarge")
+    else:
+        gpu_audit_decorator = spaces.GPU(duration=180)
 except Exception:
-    def gpu_single_pass(fn):  # type: ignore
+    def gpu_audit_decorator(fn):  # type: ignore
         return fn
 
 
-@gpu_single_pass
-def _zerogpu_generate_once(
+@gpu_audit_decorator
+def _run_zerogpu_audit(
+    bundle_json: str,
     model_id: str,
-    prompt: str,
-    image_paths: list[str] | None,
-    max_tokens: int,
-    temperature: float,
+    verify_refs: bool,
 ) -> str:
-    cfg = ModelConfig(
-        backend="zerogpu",
-        model_id=model_id,
-        supports_vision=True,
-        max_tokens=max_tokens,
-        temperature=temperature,
-    )
+    """Run all VLM passes inside one ZeroGPU session so weights load once instead of per-pass."""
+    from biomed_proof.models import DocumentBundle
+
+    bundle = DocumentBundle.model_validate_json(bundle_json)
+    cfg = ModelConfig(backend="zerogpu", model_id=model_id, supports_vision=True)
     runner = ZeroGPUTransformersRunner(cfg)
-    return runner.generate(prompt, image_paths=image_paths)
+    report = run_full_audit(
+        bundle,
+        model_config=cfg,
+        verify_citations_online=verify_refs,
+        custom_runner=runner,
+    )
+    return report.model_dump_json()
 
 
 class ZeroGPUSpaceRunner:
-    """Per-pass ZeroGPU runner so each section/figure pass gets its own GPU window."""
+    """ZeroGPU session wrapper (loads model once per audit on ZeroGPU)."""
 
     def __init__(self, config: ModelConfig) -> None:
         self.config = config
 
-    def generate(self, prompt: str, image_paths: list[str] | None = None) -> str:
-        return _zerogpu_generate_once(
-            self.config.model_id,
-            prompt,
-            image_paths,
-            self.config.max_tokens,
-            self.config.temperature,
-        )
+    def run(self, bundle_json: str, verify_refs: bool) -> AuditReport:
+        raw = _run_zerogpu_audit(bundle_json, self.config.model_id, verify_refs)
+        return AuditReport.model_validate_json(raw)
 
 
 ZEROGPU_MODELS = [
@@ -843,14 +844,8 @@ def _run_audit_core(
 
     if backend_choice == BACKEND_CHOICES[0]:
         cfg = ModelConfig(backend="zerogpu", model_id=model_id, supports_vision=True)
-        progress(0.28, desc=f"Running ZeroGPU passes ({model_id})...")
-        report = run_full_audit(
-            bundle,
-            model_config=cfg,
-            verify_citations_online=verify_refs,
-            progress_cb=lambda msg: progress(0.6, desc=msg),
-            custom_runner=ZeroGPUSpaceRunner(cfg),
-        )
+        progress(0.28, desc=f"Running private on-Space review ({model_id})...")
+        report = ZeroGPUSpaceRunner(cfg).run(bundle.model_dump_json(), verify_refs)
     elif backend_choice == BACKEND_CHOICES[1]:
         token = (oauth_token.token if oauth_token else None) or os.environ.get("HF_TOKEN")
         if not token:
