@@ -245,6 +245,6 @@ class ModelConfig(BaseModel):
         description="Optional Hugging Face Inference Provider routing suffix (e.g., ':fastest', ':cheapest', or provider name).",
     )
     temperature: float = 0.1
-    max_tokens: int = 4096
+    max_tokens: int = 16384
     supports_vision: bool = True
     timeout_seconds: float = 180.0

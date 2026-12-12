@@ -46,11 +46,17 @@ from biomed_proof.models import (
 
 # Default presets users can pick or freely override with any model ID
 MODEL_PRESETS: dict[str, dict[str, Any]] = {
+    "zerogpu:qwen3-vl-8b": {
+        "backend": "zerogpu",
+        "model_id": "Qwen/Qwen3-VL-8B-Instruct",
+        "supports_vision": True,
+        "notes": "Recommended default for 48GB ZeroGPU (large): non-thinking native BF16 (~16GB VRAM), top dense figure/chart VLM.",
+    },
     "zerogpu:qwen3.5-9b": {
         "backend": "zerogpu",
         "model_id": "Qwen/Qwen3.5-9B",
         "supports_vision": True,
-        "notes": "Recommended default for 48GB ZeroGPU (large): native BF16 (~18GB VRAM), fast early-fusion vision, 262K context.",
+        "notes": "Native BF16 (~18GB VRAM) early-fusion VLM with 262K context on 48GB ZeroGPU.",
     },
     "zerogpu:inkling-2-mini": {
         "backend": "zerogpu",
@@ -278,16 +284,44 @@ class OpenAICompatRunner:
         else:
             user_msg = {"role": "user", "content": prompt}
 
-        resp = self.client.chat.completions.create(
-            model=model_name,
-            messages=[
+        req_kwargs: dict[str, Any] = {
+            "model": model_name,
+            "messages": [
                 {"role": "system", "content": SYSTEM_AUDITOR},
                 user_msg,
             ],
-            temperature=self.config.temperature,
-            max_tokens=self.config.max_tokens,
-        )
-        return resp.choices[0].message.content or ""
+            "temperature": self.config.temperature,
+            "max_tokens": max(self.config.max_tokens, 8192),
+        }
+
+        # Reasoning models (e.g. Inkling-2 defaults to effort=0.9) can burn 4096+ tokens in
+        # reasoning_content and return empty content unless reasoning effort is bounded and max_tokens is generous.
+        low_name = model_name.lower()
+        is_reasoning_model = any(k in low_name for k in ("inkling", "glm-5", "qwen3.5", "thinking", "deepseek-r1"))
+        if is_reasoning_model:
+            req_kwargs["reasoning_effort"] = "low"
+
+        try:
+            resp = self.client.chat.completions.create(**req_kwargs)
+        except Exception as err:
+            # Some OpenAI-compatible providers reject `reasoning_effort`; retry cleanly without it
+            if "reasoning_effort" in req_kwargs and ("reasoning_effort" in str(err).lower() or "400" in str(err) or "422" in str(err)):
+                req_kwargs.pop("reasoning_effort", None)
+                resp = self.client.chat.completions.create(**req_kwargs)
+            else:
+                raise
+
+        choice = resp.choices[0]
+        text = (choice.message.content or "").strip()
+        # If reasoning tokens still exhausted max_tokens before emitting JSON, retry once with 24K budget
+        if not text and getattr(choice, "finish_reason", None) == "length" and req_kwargs["max_tokens"] < 24576:
+            req_kwargs["max_tokens"] = 24576
+            try:
+                resp = self.client.chat.completions.create(**req_kwargs)
+                text = (resp.choices[0].message.content or "").strip()
+            except Exception:
+                pass
+        return text
 
 
 class ZeroGPUTransformersRunner:

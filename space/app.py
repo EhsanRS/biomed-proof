@@ -133,6 +133,7 @@ class ZeroGPUSpaceRunner:
 
 
 ZEROGPU_MODELS = [
+    "Qwen/Qwen3-VL-8B-Instruct",
     "Qwen/Qwen3.5-9B",
     "thinkingmachines/Inkling-2-Mini",
     "google/gemma-4-26b-a4b-it",
@@ -144,6 +145,7 @@ ZEROGPU_MODELS = [
 HF_INFERENCE_MODELS = [
     "zai-org/GLM-5.3-Flash",
     "thinkingmachines/Inkling-2-Small",
+    "thinkingmachines/Inkling-2-Mini",
     "Qwen/Qwen3.5-397B-A17B",
     "Qwen/Qwen3-VL-235B-A22B-Instruct",
     "OpenGVLab/InternVL3_5-241B-A28B",
