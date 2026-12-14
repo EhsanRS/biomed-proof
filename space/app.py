@@ -153,11 +153,11 @@ HF_INFERENCE_MODELS = [
 ]
 
 HF_PROVIDER_CHOICES = [
-    ("Nebius (EU · zero data retention — default)", "nebius"),
-    ("Fireworks AI (zero data retention)", "fireworks-ai"),
-    ("DeepInfra (zero data retention)", "deepinfra"),
-    ("Together AI (zero data retention)", "together"),
-    ("Auto (HF router chooses)", ""),
+    ("Nebius (EU · zero retention)", "nebius"),
+    ("Fireworks AI (zero retention)", "fireworks-ai"),
+    ("DeepInfra (zero retention)", "deepinfra"),
+    ("Together AI (zero retention)", "together"),
+    ("Auto (HF router)", ""),
 ]
 
 LOCAL_MODELS = [
@@ -165,8 +165,8 @@ LOCAL_MODELS = [
     "gemma4:26b",
 ]
 
-MODE_DEEP = "Deep review (Sign in with HF — recommended)"
-MODE_PRIVATE = "Private on-Space (no sign-in, quick GPU)"
+MODE_DEEP = "Deep review (Sign in with HF)"
+MODE_PRIVATE = "Private on-Space (no sign-in)"
 MODE_QUICK = "Quick checks only (no AI)"
 MODE_LOCAL = "Custom / local lab server"
 
@@ -558,17 +558,27 @@ body, .gradio-container {
   min-width: 720px !important;
 }
 
-/* Prominent post-review export bar directly below the metrics strip */
+/* Prominent post-review export bar directly below the metrics strip (single clean card, no box-in-box) */
 .bp-export-bar {
-  margin: 0 0 14px 0 !important;
-  padding: 10px 14px !important;
-  border: 1px solid var(--rule-strong) !important;
+  margin: 4px 0 16px 0 !important;
+  padding: 14px 16px !important;
+  border: 1px solid var(--rule) !important;
   border-radius: 6px !important;
   background: var(--paper) !important;
   box-shadow: none !important;
+  gap: 10px !important;
+}
+.bp-export-bar > .form,
+.bp-export-bar .block,
+.bp-export-bar .bp-export-bar-row {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  padding: 0 !important;
+  margin: 0 !important;
 }
 .bp-export-bar-kicker {
-  margin: 0 0 8px 0;
+  margin: 0 !important;
   font-family: 'IBM Plex Mono', ui-monospace, monospace;
   font-size: 0.68rem;
   font-weight: 500;
@@ -590,17 +600,23 @@ body, .gradio-container {
 .bp-dl-btn, .bp-dl-btn button, a.bp-dl-btn {
   font-size: 0.78rem !important;
   font-weight: 500 !important;
-  padding: 7px 12px !important;
+  padding: 7px 13px !important;
   border-radius: 5px !important;
   box-shadow: none !important;
   white-space: nowrap !important;
+  background: #ffffff !important;
+  color: var(--ink) !important;
+  border: 1px solid var(--rule-strong) !important;
+}
+.bp-dl-btn:hover, .bp-dl-btn button:hover, a.bp-dl-btn:hover {
+  border-color: var(--ink) !important;
 }
 .bp-dl-btn.is-primary, .bp-dl-btn.is-primary button, a.bp-dl-btn.is-primary {
   background: var(--ink) !important;
   color: #ffffff !important;
   border: 1px solid var(--ink) !important;
 }
-.bp-dl-btn.is-primary:hover, .bp-dl-btn.is-primary button:hover {
+.bp-dl-btn.is-primary:hover, .bp-dl-btn.is-primary button:hover, a.bp-dl-btn.is-primary:hover {
   background: #27272a !important;
 }
 
@@ -1387,7 +1403,7 @@ def build_app() -> gr.Blocks:
                     elem_classes=["bp-check"],
                 )
 
-                with gr.Accordion("Advanced settings", open=True, elem_classes=["bp-advanced"]):
+                with gr.Accordion("Advanced settings", open=False, elem_classes=["bp-advanced"]):
                     model_dropdown = gr.Dropdown(
                         choices=HF_INFERENCE_MODELS,
                         value=HF_INFERENCE_MODELS[0],
@@ -1442,7 +1458,7 @@ def build_app() -> gr.Blocks:
                 # Progress strip (while running), metrics bar, and prominent export buttons sit above the tabs
                 status_panel = _flush_html("", visible=False)
                 metrics_panel = _flush_html("", visible=False)
-                with gr.Group(visible=False, elem_classes=["bp-export-bar"]) as export_bar:
+                with gr.Column(visible=False, elem_classes=["bp-export-bar"]) as export_bar:
                     _flush_html('<p class="bp-export-bar-kicker">Download annotated files &amp; report</p>')
                     with gr.Row(elem_classes=["bp-export-bar-row"]):
                         btn_dl_ann_pdf = gr.DownloadButton(
